@@ -105,3 +105,30 @@ def test_secure_cookie_is_marked_compliant() -> None:
 
     assert by_name["set-cookie"]["issue"] is False
     assert by_name["set-cookie"]["risk_level"] == "info"
+
+
+def test_non_document_response_skips_document_only_header_findings() -> None:
+    rows = analyze_headers(
+        {"Content-Type": "application/pdf"},
+        is_https=True,
+        content_type="application/pdf",
+    )
+    by_name = {row["header_name"]: row for row in rows}
+
+    assert "content-security-policy" not in by_name
+    assert "x-frame-options" not in by_name
+    assert "referrer-policy" not in by_name
+    assert "permissions-policy" not in by_name
+    assert by_name["strict-transport-security"]["issue"] is True
+    assert by_name["x-content-type-options"]["issue"] is True
+
+
+def test_error_page_does_not_create_missing_header_findings() -> None:
+    rows = analyze_headers(
+        {"Content-Type": "text/html"},
+        is_https=True,
+        content_type="text/html",
+        status_code=404,
+    )
+
+    assert rows == []

@@ -57,7 +57,7 @@ def test_scan_summary_does_not_zero_project_risk_when_open_findings_remain() -> 
                 )
             )
         sync_project_risk(db, project)
-        assert project.risk_score == 100
+        assert project.risk_score == 94
 
         latest_scan = Scan(project=project, status="completed", finished_at=utc_now(), risk_score=0)
         db.add(latest_scan)
@@ -67,7 +67,7 @@ def test_scan_summary_does_not_zero_project_risk_when_open_findings_remain() -> 
 
         assert latest_scan.risk_score == 0
         assert latest_scan.findings_created == 0
-        assert project.risk_score == 100
+        assert project.risk_score == 94
         assert project.risk_level == "critical"
         assert project.risk_status == "attention_required"
     finally:
@@ -111,7 +111,7 @@ def test_project_read_repairs_stale_project_risk() -> None:
 
         repaired = get_project(project.id, db, user)
 
-        assert repaired.risk_score == 100
+        assert repaired.risk_score == 94
         assert repaired.risk_level == "critical"
         assert repaired.risk_status == "attention_required"
     finally:

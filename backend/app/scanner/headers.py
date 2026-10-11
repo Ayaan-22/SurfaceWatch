@@ -271,9 +271,30 @@ def _analyze_cookies(value: str) -> HeaderAnalysisResult:
     )
 
 
-def analyze_headers(headers: dict[str, str], *, is_https: bool = True) -> list[HeaderAnalysisResult]:
+def analyze_headers(
+    headers: dict[str, str],
+    *,
+    is_https: bool = True,
+    content_type: str | None = None,
+    status_code: int | None = None,
+) -> list[HeaderAnalysisResult]:
     normalized = {key.strip().lower(): str(value).strip() for key, value in headers.items()}
     results: dict[str, HeaderAnalysisResult] = {}
+    normalized_content_type = (content_type or normalized.get("content-type") or "").split(";", 1)[0].strip().lower()
+    is_representative_response = status_code is None or 200 <= status_code < 300
+    is_browser_document = is_representative_response and (
+        not normalized_content_type
+        or normalized_content_type in {
+            "text/html",
+            "application/xhtml+xml",
+        }
+    )
+    document_only_headers = {
+        "content-security-policy",
+        "x-frame-options",
+        "referrer-policy",
+        "permissions-policy",
+    }
 
     validators = {
         "strict-transport-security": (_validate_hsts, "headers.hsts", "Weak Strict-Transport-Security header"),
@@ -287,8 +308,12 @@ def analyze_headers(headers: dict[str, str], *, is_https: bool = True) -> list[H
     for header_name, metadata in REQUIRED_HEADERS.items():
         if header_name == "strict-transport-security" and not is_https:
             continue
+        if header_name in document_only_headers and not is_browser_document:
+            continue
         value = normalized.get(header_name)
         if value is None:
+            if not is_representative_response:
+                continue
             results[header_name] = _result(
                 header_name,
                 False,

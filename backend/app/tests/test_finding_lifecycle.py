@@ -8,7 +8,7 @@ from app import models  # noqa: F401
 from app.database import Base
 from app.models import Asset, Finding, Project, Scan, User
 from app.models.mixins import utc_now
-from app.scanner.orchestrator import _create_finding
+from app.scanner.orchestrator import _create_finding, _reconcile_unobserved_findings
 
 
 def _session() -> Session:
@@ -60,7 +60,7 @@ def test_scanner_reopens_fixed_finding_when_same_fingerprint_is_seen_again() -> 
         first_id = finding.id
         assert finding.fingerprint
         assert finding.evidence_hash
-        assert finding.confidence == "high"
+        assert finding.confidence == "medium"
         assert finding.cvss_score == 8.0
         assert finding.sla_due_at is not None
 
@@ -86,5 +86,30 @@ def test_scanner_reopens_fixed_finding_when_same_fingerprint_is_seen_again() -> 
         assert len(findings) == 1
         assert findings[0].id == first_id
         assert findings[0].status == "open"
+
+        scan.status = "completed"
+        scan.finished_at = now
+        db.flush()
+        next_scan = Scan(project=project, status="running")
+        db.add(next_scan)
+        db.flush()
+        assert _reconcile_unobserved_findings(db, project, next_scan, {asset.id}) == 1
+        assert findings[0].status == "not_observed"
+
+        _create_finding(
+            db,
+            project,
+            next_scan,
+            asset,
+            "Development port exposed",
+            "A development service is reachable.",
+            "high",
+            "Exposed Services",
+            {"port": 3000},
+            "Development services may expose sensitive data.",
+            "Restrict access to trusted networks.",
+        )
+        assert findings[0].status == "open"
+        assert findings[0].scan_id == next_scan.id
     finally:
         db.close()

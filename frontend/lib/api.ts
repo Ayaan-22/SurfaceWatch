@@ -29,11 +29,17 @@ export type Scan = {
   scan_profile: string;
   assets_discovered: number;
   assets_scanned: number;
+  targets_resolved: number;
+  targets_unresolved: number;
+  targets_assessed: number;
   assets_failed: number;
   findings_created: number;
   checks_completed: number;
   checks_failed: number;
+  checks_skipped: number;
   coverage_percent: number;
+  resolution_percent: number;
+  assessment_percent: number;
   attempt_count: number;
   heartbeat_at: string | null;
   partial_reason: string | null;

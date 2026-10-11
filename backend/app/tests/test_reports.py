@@ -1,6 +1,6 @@
 from collections.abc import Generator
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -14,6 +14,7 @@ from app.database import Base, get_db
 from app.main import app
 from app.models import Asset, Finding, Project, Scan, ScanAssetResult
 from app.models.mixins import utc_now
+from app.reports.builder import _group_findings_for_pdf
 
 
 FUTURE_AUTH_EXPIRY = "2027-07-03T23:59:59Z"
@@ -73,6 +74,54 @@ def _project_id(client: TestClient, headers: dict[str, str], company_name: str =
     return str(response.json()["id"])
 
 
+def test_pdf_remediation_groups_deduplicate_alias_observations_and_bound_evidence() -> None:
+    repeated_findings = [
+        {
+            "severity": "low",
+            "category": "Headers",
+            "title": "Missing security header",
+            "recommendation": "Set the header at the shared edge.",
+            "asset_hostname": hostname,
+            "evidence": {"sample": sample},
+        }
+        for hostname, sample in (
+            ("a.example.org", 1),
+            ("b.example.org", 2),
+            ("a.example.org", 1),
+            ("c.example.org", 3),
+            ("d.example.org", 4),
+        )
+    ]
+    repeated_findings.append(
+        {
+            "severity": "high",
+            "category": "Headers",
+            "title": "Missing security header",
+            "recommendation": "Apply an emergency edge policy.",
+            "asset_hostname": "critical.example.org",
+            "evidence": {"sample": "urgent"},
+        }
+    )
+
+    groups = _group_findings_for_pdf(repeated_findings)
+
+    assert [group["severity"] for group in groups] == ["high", "low"]
+    assert groups[0]["occurrences"] == 1
+    assert groups[0]["affected_assets"] == ["critical.example.org"]
+    assert groups[1]["occurrences"] == 5
+    assert groups[1]["affected_assets"] == [
+        "a.example.org",
+        "b.example.org",
+        "c.example.org",
+        "d.example.org",
+    ]
+    assert groups[1]["evidence_examples"] == [
+        {"sample": 1},
+        {"sample": 2},
+        {"sample": 3},
+    ]
+
+
 def test_excel_report_is_persisted_and_limited_to_selected_scan(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("app.reports.builder.REPORT_DIR", Path(tmp_path))
     with _client() as (client, session_factory):
@@ -91,6 +140,16 @@ def test_excel_report_is_persisted_and_limited_to_selected_scan(tmp_path, monkey
                 started_at=now - timedelta(minutes=10),
                 finished_at=now - timedelta(minutes=8),
                 assets_scanned=1,
+                assets_discovered=2,
+                targets_resolved=1,
+                targets_unresolved=1,
+                targets_assessed=1,
+                checks_completed=5,
+                checks_skipped=3,
+                checks_failed=0,
+                coverage_percent=62,
+                resolution_percent=50,
+                assessment_percent=100,
                 findings_created=1,
                 risk_score=80,
             )
@@ -110,6 +169,7 @@ def test_excel_report_is_persisted_and_limited_to_selected_scan(tmp_path, monkey
                 project_id=project.id,
                 scan_id=selected_scan.id,
                 hostname="selected.example.org",
+                ip_address="93.184.216.34",
                 first_seen_at=now,
                 last_seen_at=now,
             )
@@ -128,6 +188,9 @@ def test_excel_report_is_persisted_and_limited_to_selected_scan(tmp_path, monkey
                 description="A finding from the selected scan.",
                 severity="high",
                 category="Exposure",
+                evidence={"endpoint": "https://selected.example.org/admin"},
+                business_impact="An attacker could reach an administrative surface.",
+                recommendation="Restrict the endpoint to authorized operators.",
                 first_seen_at=now,
                 last_seen_at=now,
             )
@@ -164,6 +227,20 @@ def test_excel_report_is_persisted_and_limited_to_selected_scan(tmp_path, monkey
         workbook = load_workbook(body["file_path"])
         assert workbook["Summary"]["B3"].value == selected_scan_id
         assert workbook["Summary"]["B4"].value == "safe"
+        summary_metrics = {
+            row[0]: row[1]
+            for row in workbook["Summary"].iter_rows(min_row=1, values_only=True)
+        }
+        assert summary_metrics["Candidate Hostnames Collected"] == 2
+        assert summary_metrics["Candidate Outcomes Recorded"] == 1
+        assert summary_metrics["Targets Resolved"] == 1
+        assert summary_metrics["Targets Unresolved"] == 1
+        assert summary_metrics["Targets Assessed"] == 1
+        assert summary_metrics["Resolution Percent"] == 50
+        assert summary_metrics["Assessment Percent"] == 100
+        assert summary_metrics["Candidate Outcome Coverage Percent"] == 50
+        assert summary_metrics["Check Execution Percent"] == 62
+        assert summary_metrics["Checks Skipped"] == 3
         assert workbook["Scan Metadata"].max_row == 2
         assert workbook["Scan Metadata"]["A2"].value == selected_scan_id
 
@@ -171,6 +248,12 @@ def test_excel_report_is_persisted_and_limited_to_selected_scan(tmp_path, monkey
         finding_titles = [row[2] for row in workbook["Findings"].iter_rows(min_row=2, values_only=True)]
         assert asset_hostnames == ["selected.example.org"]
         assert finding_titles == ["Selected scan finding"]
+        assert workbook["Findings"]["F2"].value == "selected.example.org"
+        assert workbook["Findings"]["G2"].value == "93.184.216.34"
+        assert workbook["Findings"]["H2"].value == "A finding from the selected scan."
+        assert '"endpoint": "https://selected.example.org/admin"' in workbook["Findings"]["I2"].value
+        assert workbook["Findings"]["J2"].value == "An attacker could reach an administrative surface."
+        assert workbook["Findings"]["K2"].value == "Restrict the endpoint to authorized operators."
         assert "other.example.org" not in asset_hostnames
         assert "Other scan finding" not in finding_titles
         assert other_scan_id != selected_scan_id
@@ -221,11 +304,40 @@ def test_historical_report_uses_immutable_manifest_after_canonical_rows_move(tmp
                 scan_profile="safe",
                 started_at=now - timedelta(hours=2),
                 finished_at=now - timedelta(hours=1, minutes=55),
+                heartbeat_at=now - timedelta(hours=1, minutes=56),
                 assets_discovered=1,
                 assets_scanned=1,
+                targets_resolved=1,
+                targets_unresolved=0,
+                targets_assessed=1,
+                checks_completed=5,
+                checks_skipped=0,
+                checks_failed=0,
                 findings_created=1,
                 coverage_percent=100,
+                resolution_percent=100,
+                assessment_percent=100,
                 risk_score=80,
+                discovery_metadata={
+                    "sources": {
+                        "crtsh": {
+                            "status": "completed",
+                            "count": 38,
+                            "duration_ms": 10500,
+                            "attempts": 2,
+                            "error_type": None,
+                            "error": None,
+                        },
+                        "rapiddns": {
+                            "status": "failed",
+                            "count": 0,
+                            "duration_ms": 10485,
+                            "attempts": 2,
+                            "error_type": "timeout",
+                            "error": "The read operation timed out",
+                        },
+                    }
+                },
             )
             latest = Scan(project=project, status="completed", scan_profile="safe", started_at=now - timedelta(minutes=10), finished_at=now)
             db.add_all([historical, latest])
@@ -258,20 +370,50 @@ def test_historical_report_uses_immutable_manifest_after_canonical_rows_move(tmp
                 scan_status="completed",
                 risk_level="high",
                 checks={"http": {"status": "completed"}},
+                started_at=historical.started_at,
+                finished_at=historical.finished_at,
                 http_observations=[
                     {
+                        "ip_address": "93.184.216.34",
                         "requested_url": "https://api.example.org",
                         "url": "https://api.example.org/login",
-                        "status_code": 200,
-                        "tls_verified": True,
+                        "status_code": None,
+                        "tls_verified": False,
                         "response_time_ms": 42,
-                        "content_length": 512,
-                        "redirect_chain": ["https://api.example.org/login"],
+                        "content_length": 0,
+                        "redirect_chain": [],
+                        "error": "The read operation timed out",
+                        "error_type": "network_timeout",
+                        "attempts": 2,
+                        "policy_event": "retry_exhausted",
+                    }
+                ],
+                tls_observations=[
+                    {
+                        "ip_address": "93.184.216.34",
+                        "port": 443,
+                        "issuer": "Let's Encrypt",
+                        "subject_common_name": "api.example.org",
+                        "valid_until": (now + timedelta(days=30)).isoformat(),
+                        "days_until_expiry": 30,
+                        "status": "valid",
+                        "tls_version": "TLSv1.3",
+                        "cipher": "TLS_AES_256_GCM_SHA384",
+                        "certificate_verified": True,
                         "error": None,
+                        "subject_alt_names": ["api.example.org", "www.example.org"],
+                        "valid_from": (now - timedelta(days=60)).isoformat(),
+                        "verification_error": None,
+                        "certificate_fingerprint_sha256": "AA:BB:CC:DD",
+                        "certificate_serial_number": "1234567890",
+                        "certificate_signature_algorithm": "sha256WithRSAEncryption",
+                        "public_key_algorithm": "RSA",
+                        "public_key_size": 2048,
                     }
                 ],
                 port_observations=[
                     {
+                        "ip_address": "93.184.216.34",
                         "port": 443,
                         "protocol": "tcp",
                         "status": "open",
@@ -280,6 +422,7 @@ def test_historical_report_uses_immutable_manifest_after_canonical_rows_move(tmp
                         "error": None,
                     },
                     {
+                        "ip_address": "93.184.216.34",
                         "port": 8080,
                         "protocol": "tcp",
                         "status": "closed",
@@ -290,6 +433,7 @@ def test_historical_report_uses_immutable_manifest_after_canonical_rows_move(tmp
                 ],
                 exposure_observations=[
                     {
+                        "ip_address": "93.184.216.34",
                         "requested_url": "https://api.example.org/.env",
                         "url": "https://api.example.org/.env",
                         "path": "/.env",
@@ -309,8 +453,23 @@ def test_historical_report_uses_immutable_manifest_after_canonical_rows_move(tmp
                         "severity": "critical",
                         "category": "Secret Exposure",
                         "status": "open",
+                        "evidence": {"path": "/.env", "status_code": 200, "ip_address": "93.184.216.34"},
+                        "business_impact": "A secret could be disclosed to an unauthenticated user.",
                         "recommendation": "Rotate the exposed credential.",
+                        "sla_due_at": (now + timedelta(days=7)).isoformat(),
                         "last_seen_at": historical.finished_at.isoformat(),
+                    }
+                ],
+                errors=[
+                    {
+                        "stage": "http",
+                        "kind": "network_timeout",
+                        "severity": "warning",
+                        "retryable": True,
+                        "target": "https://api.example.org",
+                        "error_type": "network_timeout",
+                        "attempts": 2,
+                        "error": "The read operation timed out",
                     }
                 ],
             )
@@ -332,10 +491,99 @@ def test_historical_report_uses_immutable_manifest_after_canonical_rows_move(tmp
         assert [row[2] for row in workbook["Findings"].iter_rows(min_row=2, values_only=True)] == [
             "Historical critical exposure"
         ]
-        assert workbook["HTTP Endpoints"]["B2"].value == "https://api.example.org"
-        assert [row[1] for row in workbook["Port Results"].iter_rows(min_row=2, values_only=True)] == [443, 8080]
-        assert [row[1] for row in workbook["Open Ports"].iter_rows(min_row=2, values_only=True)] == [443]
-        assert workbook["Exposure Checks"]["D2"].value == "/.env"
+        assert workbook["Findings"]["F2"].value == "api.example.org"
+        assert workbook["Findings"]["G2"].value == "93.184.216.34"
+        assert workbook["Findings"]["H2"].value == "Preserved historical evidence."
+        assert '"path": "/.env"' in workbook["Findings"]["I2"].value
+        assert workbook["Findings"]["J2"].value == "A secret could be disclosed to an unauthenticated user."
+        assert workbook["Findings"]["K2"].value == "Rotate the exposed credential."
+        assert workbook["Findings"]["Q2"].value == "93.184.216.34"
+        assert workbook["HTTP Endpoints"]["B2"].value == "api.example.org"
+        assert workbook["HTTP Endpoints"]["C2"].value == "93.184.216.34"
+        assert workbook["HTTP Endpoints"]["D2"].value == "https://api.example.org"
+        assert [cell.value for cell in workbook["HTTP Endpoints"][1][11:14]] == [
+            "Error Type",
+            "Attempts",
+            "Policy Event",
+        ]
+        assert [cell.value for cell in workbook["HTTP Endpoints"][2][11:14]] == [
+            "network_timeout",
+            2,
+            "retry_exhausted",
+        ]
+        assert workbook["HTTP Endpoints"]["O2"].value == "93.184.216.34"
+        assert [row[3] for row in workbook["Port Results"].iter_rows(min_row=2, values_only=True)] == [443, 8080]
+        assert [row[3] for row in workbook["Open Ports"].iter_rows(min_row=2, values_only=True)] == [443]
+        assert [row[9] for row in workbook["Port Results"].iter_rows(min_row=2, values_only=True)] == [
+            "93.184.216.34",
+            "93.184.216.34",
+        ]
+        assert workbook["Exposure Checks"]["F2"].value == "/.env"
+        assert workbook["Exposure Checks"]["Q2"].value == "93.184.216.34"
+
+        assert [cell.value for cell in workbook["SSL TLS"][1][16:21]] == [
+            "Fingerprint SHA256",
+            "Serial Number",
+            "Signature Algorithm",
+            "Public Key Algorithm",
+            "Public Key Bits",
+        ]
+        assert [cell.value for cell in workbook["SSL TLS"][2][16:21]] == [
+            "AA:BB:CC:DD",
+            "1234567890",
+            "sha256WithRSAEncryption",
+            "RSA",
+            2048,
+        ]
+        assert "api.example.org" in workbook["SSL TLS"]["N2"].value
+        assert workbook["SSL TLS"]["V2"].value == "93.184.216.34"
+
+        assert [cell.value for cell in workbook["Diagnostics"][1]] == [
+            "Hostname",
+            "Stage",
+            "Kind",
+            "Severity",
+            "Retryable",
+            "Target",
+            "Error Type",
+            "Attempts",
+            "Policy Event",
+            "Message",
+        ]
+        assert [cell.value for cell in workbook["Diagnostics"][2]] == [
+            "api.example.org",
+            "http",
+            "network_timeout",
+            "warning",
+            True,
+            "https://api.example.org",
+            "network_timeout",
+            2,
+            None,
+            "The read operation timed out",
+        ]
+
+        discovery_rows = list(workbook["Discovery Sources"].iter_rows(min_row=2, values_only=True))
+        assert discovery_rows == [
+            ("crtsh", "completed", 38, 10500, 2, None, None),
+            ("rapiddns", "failed", 0, 10485, 2, "timeout", "The read operation timed out"),
+        ]
+
+        date_cells = [
+            workbook["Summary"]["B5"],
+            workbook["Summary"]["B22"],
+            workbook["Assets"]["G2"],
+            workbook["Assets"]["H2"],
+            workbook["Findings"]["O2"],
+            workbook["Findings"]["P2"],
+            workbook["SSL TLS"]["G2"],
+            workbook["SSL TLS"]["O2"],
+            workbook["Scan Metadata"]["C2"],
+            workbook["Scan Metadata"]["D2"],
+            workbook["Scan Metadata"]["F2"],
+        ]
+        assert all(isinstance(cell.value, datetime) for cell in date_cells)
+        assert all(cell.number_format == "yyyy-mm-dd hh:mm:ss" for cell in date_cells)
 
         pdf_response = client.post(
             f"/api/v1/projects/{project_id}/reports/pdf",

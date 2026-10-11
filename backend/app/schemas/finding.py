@@ -44,5 +44,5 @@ class FindingNoteRead(BaseModel):
 
 
 class FindingStatusUpdate(BaseModel):
-    status: str = Field(pattern="^(open|accepted_risk|fixed|false_positive)$")
+    status: str = Field(pattern="^(open|accepted_risk|fixed|false_positive|not_observed)$")
     notes: str | None = Field(default=None, max_length=2000)

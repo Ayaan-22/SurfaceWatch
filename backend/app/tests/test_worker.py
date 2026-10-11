@@ -5,6 +5,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app import models  # noqa: F401
+from app.config import get_settings
 from app.database import Base
 from app.models import Project, Scan, ScanAssetResult, User
 from app.models.mixins import utc_now
@@ -97,8 +98,42 @@ def test_worker_recovers_abandoned_claim_and_expires_stale_run() -> None:
         assert running.checks_failed == 4
         assert running.coverage_percent == 25
         assert manifest.scan_status == "not_scanned"
-        assert manifest.checks["scan"]["status"] == "failed"
+        assert set(manifest.checks) == {"dns", "ports", "http", "tls"}
+        assert all(check["status"] == "failed" for check in manifest.checks.values())
         assert manifest.errors[0]["stage"] == "worker"
+        assert manifest.errors[0]["kind"] == "scanner_failure"
+    finally:
+        db.close()
+
+
+def test_worker_uses_longer_aggressive_stale_deadline(monkeypatch) -> None:
+    factory = _factory()
+    db = factory()
+    try:
+        project = _project(db, "aggressive-duration")
+        scan = Scan(
+            project=project,
+            status="running",
+            scan_profile="aggressive",
+            updated_at=utc_now() - timedelta(seconds=700),
+        )
+        db.add(scan)
+        db.commit()
+        monkeypatch.setattr(
+            worker,
+            "get_settings",
+            lambda: get_settings().model_copy(
+                update={
+                    "max_scan_duration_seconds": 600,
+                    "aggressive_max_scan_duration_seconds": 1800,
+                }
+            ),
+        )
+
+        worker._recover_stale_scans(db)
+
+        db.refresh(scan)
+        assert scan.status == "running"
     finally:
         db.close()
 

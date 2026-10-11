@@ -18,10 +18,16 @@ class ScanRead(BaseModel):
     scan_profile: str
     assets_scanned: int
     assets_discovered: int = 0
+    targets_resolved: int = 0
+    targets_unresolved: int = 0
+    targets_assessed: int = 0
     assets_failed: int = 0
     checks_completed: int = 0
     checks_failed: int = 0
+    checks_skipped: int = 0
     coverage_percent: int = 0
+    resolution_percent: int = 0
+    assessment_percent: int = 0
     attempt_count: int = 0
     heartbeat_at: datetime | None = None
     findings_created: int

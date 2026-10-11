@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Download, FileSpreadsheet, FileText } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { apiFetch, downloadReport, formatApiDateTime, type Report, type Scan } from "@/lib/api";
+import { formatReportCoverageSummary } from "@/lib/scan-coverage-presentation";
 
 export function ReportsClient({ projectId }: { projectId: string }) {
   const [reports, setReports] = useState<Report[]>([]);
@@ -83,7 +84,7 @@ export function ReportsClient({ projectId }: { projectId: string }) {
           ))}
         </select>
         {selectedScan ? (
-          <p className="mt-3 text-sm text-slate-400">Exports will use scan {selectedScan.id} with {selectedScan.assets_scanned} processed targets, {selectedScan.findings_created} findings, and {selectedScan.coverage_percent}% coverage.</p>
+          <p className="mt-3 text-sm text-slate-400">{formatReportCoverageSummary(selectedScan)}</p>
         ) : (
           <p className="mt-3 text-sm text-slate-400">Run a scan before generating reports.</p>
         )}

@@ -9,6 +9,7 @@ import { PageLoader } from "@/components/ui/page-loader";
 import Link from "next/link";
 import { apiFetch, formatApiDate, formatApiDateTime, parseApiDate, type Project, type Scan } from "@/lib/api";
 import { getAggressiveScanDisabledReason } from "@/lib/scan-authorization";
+import { formatScanCoverageSummary } from "@/lib/scan-coverage-presentation";
 
 export function ProjectOverviewClient({ projectId }: { projectId: string }) {
   const [project, setProject] = useState<Project | null>(null);
@@ -186,6 +187,7 @@ export function ProjectOverviewClient({ projectId }: { projectId: string }) {
                   </Link>
                 </p>
                 <p className="text-sm text-slate-400">{scan.started_at ? formatApiDateTime(scan.started_at) : "Queued"} · {scan.scan_profile}</p>
+                <p className="mt-1 text-xs text-slate-500">{formatScanCoverageSummary(scan)}</p>
               </div>
               <div className="text-right">
                 <Badge tone={scan.status === "failed" ? "high" : scan.status === "partial" ? "medium" : ["queued", "pending", "claimed", "running"].includes(scan.status) ? "info" : "low"}>{scan.status}</Badge>

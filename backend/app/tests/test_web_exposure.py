@@ -1,5 +1,43 @@
-from app.scanner.http_probe import HttpProbeResult
-from app.scanner.web_exposure import WebExposureProbeResult, analyze_web_exposures
+import httpx
+
+from app.scanner import http_probe
+from app.scanner.http_probe import HttpProbeResult, OutboundRequestBudget
+from app.scanner.web_exposure import (
+    WebExposureProbeResult,
+    analyze_web_exposures,
+    probe_web_exposure_paths,
+)
+
+
+def test_exposure_workers_share_one_actual_outbound_request_budget(monkeypatch) -> None:
+    requests = 0
+    client_type = httpx.Client
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        return httpx.Response(404, request=request)
+
+    def client_factory(**kwargs):
+        return client_type(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(http_probe.httpx, "Client", client_factory)
+    budget = OutboundRequestBudget(2)
+
+    results = probe_web_exposure_paths(
+        "example.org",
+        ["/.env", "/.git/config", "/backup.zip"],
+        base_urls=["http://example.org"],
+        concurrency=3,
+        request_budget=budget,
+    )
+
+    assert requests == 2
+    assert budget.used == 2
+    assert len(results) == 3
+    assert sum(result.wire_requests for result in results) == 2
+    assert sum(result.status_code == 404 for result in results) == 2
+    assert [result.error_type for result in results].count("request_budget_exhausted") == 1
 
 
 def test_analyze_web_exposures_detects_exposed_env_file() -> None:

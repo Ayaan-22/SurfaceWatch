@@ -2,7 +2,7 @@ from sqlalchemy import func, select
 
 from fastapi import APIRouter
 
-from app.models import Asset, Change, Finding, Port, Project, Scan, SecurityHeader, SslResult
+from app.models import Asset, Change, Finding, Port, Scan, SecurityHeader, SslResult
 from app.routes.deps import CurrentUser, DbSession, get_owned_project
 from app.schemas.project import DashboardSummary, ProjectRead
 from app.services.risk import sync_project_risk

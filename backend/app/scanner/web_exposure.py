@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlsplit
 
-from app.scanner.http_probe import HttpProbeResult, probe_url_resilient
+from app.scanner.http_probe import HttpProbeResult, OutboundRequestBudget, probe_url_resilient
 
 
 AGGRESSIVE_EXPOSURE_PATHS = [
@@ -53,6 +53,11 @@ class WebExposureProbeResult:
     response_time_ms: int | None = None
     content_length: int | None = None
     tls_verified: bool | None = None
+    ip_address: str | None = None
+    error_type: str | None = None
+    attempts: int = 1
+    wire_requests: int = 1
+    policy_event: str | None = None
 
 
 @dataclass(frozen=True)
@@ -75,6 +80,7 @@ def probe_web_exposure_paths(
     max_body_bytes: int = 65536,
     max_base_urls: int = 6,
     connect_ip: str | None = None,
+    request_budget: OutboundRequestBudget | None = None,
 ) -> list[WebExposureProbeResult]:
     """Probe the declared safe path set concurrently and retain every outcome."""
     bases = list(dict.fromkeys(base_urls or [f"https://{hostname}", f"http://{hostname}"]))[:max_base_urls]
@@ -98,6 +104,7 @@ def probe_web_exposure_paths(
                 max_body_bytes,
                 3,
                 connect_ip,
+                request_budget,
             ): (url, path)
             for url, path in targets
         }
@@ -117,6 +124,11 @@ def probe_web_exposure_paths(
                     response_time_ms=result.response_time_ms,
                     content_length=result.content_length,
                     tls_verified=result.tls_verified,
+                    ip_address=result.ip_address or connect_ip,
+                    error_type=result.error_type,
+                    attempts=result.attempts,
+                    wire_requests=result.wire_requests,
+                    policy_event=result.policy_event,
                 )
             except Exception as exc:  # Defensive: preserve the planned path row.
                 by_target[(url, path)] = WebExposureProbeResult(
@@ -127,6 +139,9 @@ def probe_web_exposure_paths(
                     headers={},
                     body_preview="",
                     error=str(exc),
+                    ip_address=connect_ip,
+                    error_type="internal_error",
+                    wire_requests=0,
                 )
     return [by_target[target] for target in targets]
 

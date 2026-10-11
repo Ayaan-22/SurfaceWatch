@@ -26,16 +26,25 @@ class Settings(BaseModel):
     cors_origins: list[str] = ["http://localhost:3000"]
     allow_internal_targets: bool = False
     scan_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
-    discovery_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    discovery_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
+    public_dns_enabled: bool = True
+    public_dns_nameservers: list[str] = Field(
+        default_factory=lambda: ["1.1.1.1", "8.8.8.8"],
+        min_length=1,
+    )
+    public_dns_timeout_seconds: float = Field(default=3.0, gt=0, le=15)
     scan_concurrency: int = Field(default=5, ge=1, le=50)
     port_scan_concurrency: int = Field(default=20, ge=1, le=100)
     asset_timeout_seconds: int = Field(default=45, ge=10, le=600)
     aggressive_asset_timeout_seconds: int = Field(default=120, ge=30, le=900)
     max_http_body_bytes: int = Field(default=65536, ge=4096, le=1048576)
     max_exposure_endpoints: int = Field(default=12, ge=1, le=50)
+    max_exposure_requests_per_asset: int = Field(default=120, ge=1, le=2000)
+    max_resolved_ips_per_asset: int = Field(default=8, ge=1, le=64)
     inline_scan_runner: bool = True
     max_discovered_assets: int = Field(default=250, ge=1, le=5000)
     max_scan_duration_seconds: int = Field(default=600, ge=60, le=86400)
+    aggressive_max_scan_duration_seconds: int = Field(default=1800, ge=60, le=86400)
     aggressive_max_discovered_assets: int = Field(default=500, ge=1, le=10000)
     default_ports: list[int] = [
         80,
@@ -175,6 +184,12 @@ def get_settings() -> Settings:
     if aggressive_ports_raw:
         aggressive_ports = [int(item.strip()) for item in aggressive_ports_raw.split(",") if item.strip()]
 
+    public_dns_nameservers = [
+        item.strip()
+        for item in os.getenv("PUBLIC_DNS_NAMESERVERS", "1.1.1.1,8.8.8.8").split(",")
+        if item.strip()
+    ]
+
     settings = Settings(
         app_name=os.getenv("APP_NAME", "SurfaceWatch API"),
         environment=os.getenv("ENVIRONMENT", "development"),
@@ -188,16 +203,22 @@ def get_settings() -> Settings:
         cors_origins=cors_origins,
         allow_internal_targets=os.getenv("ALLOW_INTERNAL_TARGETS", "false").lower() == "true",
         scan_timeout_seconds=float(os.getenv("SCAN_TIMEOUT_SECONDS", "3.0")),
-        discovery_timeout_seconds=float(os.getenv("DISCOVERY_TIMEOUT_SECONDS", "10.0")),
+        discovery_timeout_seconds=float(os.getenv("DISCOVERY_TIMEOUT_SECONDS", "15.0")),
+        public_dns_enabled=os.getenv("PUBLIC_DNS_ENABLED", "true").lower() == "true",
+        public_dns_nameservers=public_dns_nameservers,
+        public_dns_timeout_seconds=float(os.getenv("PUBLIC_DNS_TIMEOUT_SECONDS", "3.0")),
         scan_concurrency=int(os.getenv("SCAN_CONCURRENCY", "5")),
         port_scan_concurrency=int(os.getenv("PORT_SCAN_CONCURRENCY", "20")),
         asset_timeout_seconds=int(os.getenv("ASSET_TIMEOUT_SECONDS", "45")),
         aggressive_asset_timeout_seconds=int(os.getenv("AGGRESSIVE_ASSET_TIMEOUT_SECONDS", "120")),
         max_http_body_bytes=int(os.getenv("MAX_HTTP_BODY_BYTES", "65536")),
         max_exposure_endpoints=int(os.getenv("MAX_EXPOSURE_ENDPOINTS", "12")),
+        max_exposure_requests_per_asset=int(os.getenv("MAX_EXPOSURE_REQUESTS_PER_ASSET", "120")),
+        max_resolved_ips_per_asset=int(os.getenv("MAX_RESOLVED_IPS_PER_ASSET", "8")),
         inline_scan_runner=os.getenv("INLINE_SCAN_RUNNER", "true").lower() == "true",
         max_discovered_assets=int(os.getenv("MAX_DISCOVERED_ASSETS", "250")),
         max_scan_duration_seconds=int(os.getenv("MAX_SCAN_DURATION_SECONDS", "600")),
+        aggressive_max_scan_duration_seconds=int(os.getenv("AGGRESSIVE_MAX_SCAN_DURATION_SECONDS", "1800")),
         aggressive_max_discovered_assets=int(os.getenv("AGGRESSIVE_MAX_DISCOVERED_ASSETS", "500")),
         default_ports=default_ports,
         aggressive_ports=aggressive_ports,

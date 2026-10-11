@@ -1,9 +1,12 @@
 import socket
 import ssl
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import dh, dsa, ec, ed25519, ed448, rsa, x25519, x448
 from cryptography.x509.oid import NameOID
 
 
@@ -25,6 +28,13 @@ class SslCheckResult:
     cipher_bits: int | None = None
     certificate_verified: bool | None = None
     verification_error: str | None = None
+    certificate_fingerprint_sha256: str | None = None
+    certificate_serial_number: str | None = None
+    certificate_signature_algorithm: str | None = None
+    public_key_algorithm: str | None = None
+    public_key_size: int | None = None
+    # Concrete socket endpoint; certificate verification still uses hostname.
+    ip_address: str | None = None
 
 
 @dataclass(frozen=True)
@@ -35,6 +45,11 @@ class _CertificateMetadata:
     valid_from: datetime | None = None
     valid_until: datetime | None = None
     self_signed: bool | None = None
+    certificate_fingerprint_sha256: str | None = None
+    certificate_serial_number: str | None = None
+    certificate_signature_algorithm: str | None = None
+    public_key_algorithm: str | None = None
+    public_key_size: int | None = None
 
 
 @dataclass(frozen=True)
@@ -136,6 +151,29 @@ def _metadata_from_stdlib(certificate: dict) -> _CertificateMetadata:
     )
 
 
+def _public_key_metadata(public_key: object) -> tuple[str, int | None]:
+    algorithm_types = (
+        (rsa.RSAPublicKey, "RSA"),
+        (dsa.DSAPublicKey, "DSA"),
+        (ec.EllipticCurvePublicKey, "EC"),
+        (dh.DHPublicKey, "DH"),
+        (ed25519.Ed25519PublicKey, "Ed25519"),
+        (ed448.Ed448PublicKey, "Ed448"),
+        (x25519.X25519PublicKey, "X25519"),
+        (x448.X448PublicKey, "X448"),
+    )
+    algorithm = next((name for key_type, name in algorithm_types if isinstance(public_key, key_type)), None)
+    if algorithm is None:
+        algorithm = type(public_key).__name__.removesuffix("PublicKey") or "Unknown"
+    key_size = getattr(public_key, "key_size", None)
+    return algorithm, key_size if isinstance(key_size, int) else None
+
+
+def _format_sha256_fingerprint(certificate: x509.Certificate) -> str:
+    fingerprint = certificate.fingerprint(hashes.SHA256()).hex().upper()
+    return ":".join(fingerprint[index : index + 2] for index in range(0, len(fingerprint), 2))
+
+
 def _metadata_from_der(certificate_der: bytes) -> _CertificateMetadata:
     certificate = x509.load_der_x509_certificate(certificate_der)
     common_names = certificate.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
@@ -155,6 +193,10 @@ def _metadata_from_der(certificate_der: bytes) -> _CertificateMetadata:
     if valid_until is None:
         valid_until = _as_utc(certificate.not_valid_after)
 
+    public_key_algorithm, public_key_size = _public_key_metadata(certificate.public_key())
+    signature_algorithm_oid = certificate.signature_algorithm_oid
+    signature_algorithm = getattr(signature_algorithm_oid, "_name", None) or signature_algorithm_oid.dotted_string
+
     return _CertificateMetadata(
         issuer=certificate.issuer.rfc4514_string() or None,
         subject_common_name=common_name,
@@ -162,6 +204,29 @@ def _metadata_from_der(certificate_der: bytes) -> _CertificateMetadata:
         valid_from=_as_utc(valid_from),
         valid_until=_as_utc(valid_until),
         self_signed=certificate.issuer == certificate.subject,
+        certificate_fingerprint_sha256=_format_sha256_fingerprint(certificate),
+        certificate_serial_number=format(certificate.serial_number, "X"),
+        certificate_signature_algorithm=signature_algorithm,
+        public_key_algorithm=public_key_algorithm,
+        public_key_size=public_key_size,
+    )
+
+
+def _enrich_metadata_from_der(metadata: _CertificateMetadata, certificate_der: bytes | None) -> _CertificateMetadata:
+    """Add DER-only certificate evidence without making successful TLS checks brittle."""
+    if not certificate_der:
+        return metadata
+    try:
+        der_metadata = _metadata_from_der(certificate_der)
+    except (TypeError, ValueError, UnsupportedAlgorithm, x509.UnsupportedGeneralNameType):
+        return metadata
+    return replace(
+        metadata,
+        certificate_fingerprint_sha256=der_metadata.certificate_fingerprint_sha256,
+        certificate_serial_number=der_metadata.certificate_serial_number,
+        certificate_signature_algorithm=der_metadata.certificate_signature_algorithm,
+        public_key_algorithm=der_metadata.public_key_algorithm,
+        public_key_size=der_metadata.public_key_size,
     )
 
 
@@ -207,6 +272,11 @@ def _build_result(
         cipher_bits=observation.cipher_bits,
         certificate_verified=certificate_verified,
         verification_error=verification_error,
+        certificate_fingerprint_sha256=metadata.certificate_fingerprint_sha256,
+        certificate_serial_number=metadata.certificate_serial_number,
+        certificate_signature_algorithm=metadata.certificate_signature_algorithm,
+        public_key_algorithm=metadata.public_key_algorithm,
+        public_key_size=metadata.public_key_size,
     )
 
 
@@ -248,6 +318,9 @@ def check_ssl(
     connect_host: str | None = None,
     port: int = 443,
 ) -> SslCheckResult:
+    def endpoint(result: SslCheckResult) -> SslCheckResult:
+        return replace(result, ip_address=connect_host)
+
     context = ssl.create_default_context()
     try:
         observation = _collect_tls_observation(hostname, timeout, context, connect_host, port)
@@ -256,7 +329,9 @@ def check_ssl(
             if observation.certificate
             else _metadata_from_der(observation.certificate_der or b"")
         )
-        return _build_result(metadata, observation, certificate_verified=True)
+        if observation.certificate:
+            metadata = _enrich_metadata_from_der(metadata, observation.certificate_der)
+        return endpoint(_build_result(metadata, observation, certificate_verified=True))
     except ssl.SSLCertVerificationError as exc:
         verify_code, verify_message = _verification_error_details(exc)
         try:
@@ -264,7 +339,9 @@ def check_ssl(
             metadata = _metadata_from_der(observation.certificate_der or b"")
         except Exception as recovery_exc:
             status = _classify_verification_failure(verify_code, verify_message)
-            return _empty_result(status, f"{verify_message}; certificate metadata recovery failed: {recovery_exc}")
+            return endpoint(
+                _empty_result(status, f"{verify_message}; certificate metadata recovery failed: {recovery_exc}")
+            )
 
         days = _days_until(metadata.valid_until)
         expired = days < 0 if days is not None else None
@@ -274,20 +351,22 @@ def check_ssl(
             expired=expired,
             self_signed=metadata.self_signed,
         )
-        return _build_result(
-            metadata,
-            observation,
-            certificate_verified=False,
-            verification_error=verify_message,
-            verification_status=status,
+        return endpoint(
+            _build_result(
+                metadata,
+                observation,
+                certificate_verified=False,
+                verification_error=verify_message,
+                verification_status=status,
+            )
         )
     except socket.timeout as exc:
-        return _empty_result("timeout", str(exc) or "TLS connection timed out.")
+        return endpoint(_empty_result("timeout", str(exc) or "TLS connection timed out."))
     except ConnectionRefusedError as exc:
-        return _empty_result("unreachable", str(exc) or "TLS connection was refused.")
+        return endpoint(_empty_result("unreachable", str(exc) or "TLS connection was refused."))
     except ssl.SSLError as exc:
-        return _empty_result("tls_error", str(exc))
+        return endpoint(_empty_result("tls_error", str(exc)))
     except OSError as exc:
-        return _empty_result("unreachable", str(exc))
+        return endpoint(_empty_result("unreachable", str(exc)))
     except Exception as exc:
-        return _empty_result("unknown", str(exc))
+        return endpoint(_empty_result("unknown", str(exc)))

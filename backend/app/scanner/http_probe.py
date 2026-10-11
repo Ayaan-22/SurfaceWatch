@@ -1,6 +1,7 @@
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from threading import Lock
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -37,6 +38,41 @@ HTTP_PORT_SCHEMES = {
     15672: "http",
 }
 
+_TRANSIENT_RETRY_BACKOFF_SECONDS = 0.05
+_TLS_ERROR_MARKERS = (
+    "certificate verify failed",
+    "certificate_verify_failed",
+    "ssl: certificate",
+)
+
+
+class OutboundRequestBudget:
+    """Thread-safe token budget consumed once per actual outbound HTTP request."""
+
+    def __init__(self, limit: int) -> None:
+        if limit < 0:
+            raise ValueError("Outbound request budget cannot be negative.")
+        self.limit = limit
+        self._used = 0
+        self._lock = Lock()
+
+    def try_consume(self) -> bool:
+        with self._lock:
+            if self._used >= self.limit:
+                return False
+            self._used += 1
+            return True
+
+    @property
+    def used(self) -> int:
+        with self._lock:
+            return self._used
+
+    @property
+    def remaining(self) -> int:
+        with self._lock:
+            return max(0, self.limit - self._used)
+
 
 @dataclass(frozen=True)
 class HttpProbeResult:
@@ -50,6 +86,14 @@ class HttpProbeResult:
     response_time_ms: int | None = None
     content_length: int | None = None
     tls_verified: bool | None = None
+    error_type: str | None = None
+    attempts: int = 1
+    # Number of actual HTTP requests sent, including redirects, retries, and
+    # invalid-certificate fallback requests.
+    wire_requests: int = 1
+    policy_event: str | None = None
+    # Concrete transport endpoint; the URL and Host/SNI remain hostname based.
+    ip_address: str | None = None
 
 
 def http_targets(hostname: str, open_ports: list[int] | None = None) -> list[str]:
@@ -95,6 +139,25 @@ def _read_response_preview(response: httpx.Response, max_body_bytes: int) -> tup
     return bytes(body).decode(encoding, errors="replace"), len(body)
 
 
+def _classify_http_error(exc: httpx.HTTPError) -> tuple[str, bool]:
+    """Return a stable error type and whether one bounded retry is safe."""
+    error_text = str(exc).lower()
+    if any(marker in error_text for marker in _TLS_ERROR_MARKERS):
+        return "tls_verification_failed", False
+    if isinstance(exc, httpx.TimeoutException):
+        return "network_timeout", True
+    if isinstance(exc, (httpx.NetworkError, httpx.ProxyError, httpx.RemoteProtocolError)):
+        return "network_error", True
+    return "http_error", False
+
+
+def _is_tls_verification_failure(result: HttpProbeResult) -> bool:
+    if result.error_type == "tls_verification_failed":
+        return True
+    error_text = (result.error or "").lower()
+    return any(marker in error_text for marker in _TLS_ERROR_MARKERS)
+
+
 def probe_url(
     requested_url: str,
     hostname: str,
@@ -103,51 +166,119 @@ def probe_url(
     max_redirects: int,
     connect_ip: str | None = None,
     verify_tls: bool = True,
+    request_budget: OutboundRequestBudget | None = None,
 ) -> HttpProbeResult:
     started = time.monotonic()
-    current_url = requested_url
-    redirects: list[str] = []
     headers = {"User-Agent": "SurfaceWatch/1.0 (+authorized-attack-surface-monitor)"}
-    try:
-        with httpx.Client(timeout=timeout, follow_redirects=False, headers=headers, verify=verify_tls) as client:
-            for _ in range(max_redirects + 1):
-                connection_url, host_header = _pinned_connection_url(current_url, connect_ip)
-                request_headers = {"Host": host_header} if host_header else None
-                extensions = {"sni_hostname": hostname} if connect_ip and urlsplit(current_url).scheme == "https" else None
-                with client.stream("GET", connection_url, headers=request_headers, extensions=extensions) as response:
-                    location = response.headers.get("location")
-                    if response.is_redirect and location:
-                        next_url = urljoin(current_url, location)
-                        redirects.append(next_url)
-                        if not _redirect_is_in_scope(next_url, hostname):
-                            return HttpProbeResult(
-                                url=current_url,
-                                requested_url=requested_url,
-                                status_code=response.status_code,
-                                headers=dict(response.headers),
-                                body_preview="",
-                                redirect_chain=redirects,
-                                response_time_ms=round((time.monotonic() - started) * 1000),
-                                content_length=0,
-                                tls_verified=verify_tls if urlsplit(current_url).scheme == "https" else None,
-                                error="Cross-host redirect was recorded but not followed outside the authorized hostname.",
-                            )
-                        current_url = next_url
-                        continue
-
-                    body_preview, bytes_read = _read_response_preview(response, max_body_bytes)
-                    return HttpProbeResult(
-                        url=current_url,
-                        requested_url=requested_url,
-                        status_code=response.status_code,
-                        headers=dict(response.headers),
-                        body_preview=body_preview,
-                        redirect_chain=redirects,
-                        response_time_ms=round((time.monotonic() - started) * 1000),
-                        content_length=bytes_read,
-                        tls_verified=verify_tls if urlsplit(current_url).scheme == "https" else None,
+    attempts_started = 0
+    wire_requests = 0
+    prior_error: str | None = None
+    for attempt in range(1, 3):
+        current_url = requested_url
+        redirects: list[str] = []
+        attempt_started = False
+        try:
+            with httpx.Client(timeout=timeout, follow_redirects=False, headers=headers, verify=verify_tls) as client:
+                for _ in range(max_redirects + 1):
+                    connection_url, host_header = _pinned_connection_url(current_url, connect_ip)
+                    request_headers = {"Host": host_header} if host_header else None
+                    extensions = (
+                        {"sni_hostname": hostname}
+                        if connect_ip and urlsplit(current_url).scheme == "https"
+                        else None
                     )
+                    if request_budget is not None and not request_budget.try_consume():
+                        return HttpProbeResult(
+                            url=current_url,
+                            requested_url=requested_url,
+                            status_code=None,
+                            headers={},
+                            body_preview="",
+                            redirect_chain=redirects,
+                            response_time_ms=round((time.monotonic() - started) * 1000),
+                            content_length=0,
+                            error=(
+                                "Outbound request budget exhausted before the next HTTP request; "
+                                f"{request_budget.used}/{request_budget.limit} wire requests were sent."
+                                + (f" Previous attempt failed with: {prior_error}" if prior_error else "")
+                            ),
+                            error_type="request_budget_exhausted",
+                            attempts=attempts_started,
+                            wire_requests=wire_requests,
+                            policy_event="outbound_request_budget_exhausted",
+                            ip_address=connect_ip,
+                        )
+                    if not attempt_started:
+                        attempt_started = True
+                        attempts_started += 1
+                    wire_requests += 1
+                    with client.stream(
+                        "GET",
+                        connection_url,
+                        headers=request_headers,
+                        extensions=extensions,
+                    ) as response:
+                        location = response.headers.get("location")
+                        if response.is_redirect and location:
+                            next_url = urljoin(current_url, location)
+                            redirects.append(next_url)
+                            if not _redirect_is_in_scope(next_url, hostname):
+                                return HttpProbeResult(
+                                    url=current_url,
+                                    requested_url=requested_url,
+                                    status_code=response.status_code,
+                                    headers=dict(response.headers),
+                                    body_preview="",
+                                    redirect_chain=redirects,
+                                    response_time_ms=round((time.monotonic() - started) * 1000),
+                                    content_length=0,
+                                    tls_verified=(
+                                        verify_tls if urlsplit(current_url).scheme == "https" else None
+                                    ),
+                                    attempts=attempts_started,
+                                    wire_requests=wire_requests,
+                                    policy_event="cross_host_redirect_not_followed",
+                                    ip_address=connect_ip,
+                                )
+                            current_url = next_url
+                            continue
 
+                        body_preview, bytes_read = _read_response_preview(response, max_body_bytes)
+                        return HttpProbeResult(
+                            url=current_url,
+                            requested_url=requested_url,
+                            status_code=response.status_code,
+                            headers=dict(response.headers),
+                            body_preview=body_preview,
+                            redirect_chain=redirects,
+                            response_time_ms=round((time.monotonic() - started) * 1000),
+                            content_length=bytes_read,
+                            tls_verified=verify_tls if urlsplit(current_url).scheme == "https" else None,
+                            attempts=attempts_started,
+                            wire_requests=wire_requests,
+                            ip_address=connect_ip,
+                        )
+
+                return HttpProbeResult(
+                    url=current_url,
+                    requested_url=requested_url,
+                    status_code=None,
+                    headers={},
+                    body_preview="",
+                    redirect_chain=redirects,
+                    response_time_ms=round((time.monotonic() - started) * 1000),
+                    error=f"Redirect limit of {max_redirects} exceeded.",
+                    error_type="redirect_limit_exceeded",
+                    attempts=attempts_started,
+                    wire_requests=wire_requests,
+                    ip_address=connect_ip,
+                )
+        except httpx.HTTPError as exc:
+            error_type, retryable = _classify_http_error(exc)
+            if retryable and attempt == 1:
+                prior_error = f"{error_type}: {exc}"
+                time.sleep(_TRANSIENT_RETRY_BACKOFF_SECONDS)
+                continue
             return HttpProbeResult(
                 url=current_url,
                 requested_url=requested_url,
@@ -156,19 +287,14 @@ def probe_url(
                 body_preview="",
                 redirect_chain=redirects,
                 response_time_ms=round((time.monotonic() - started) * 1000),
-                error=f"Redirect limit of {max_redirects} exceeded.",
+                error=str(exc),
+                error_type=error_type,
+                attempts=attempts_started,
+                wire_requests=wire_requests,
+                ip_address=connect_ip,
             )
-    except httpx.HTTPError as exc:
-        return HttpProbeResult(
-            url=current_url,
-            requested_url=requested_url,
-            status_code=None,
-            headers={},
-            body_preview="",
-            redirect_chain=redirects,
-            response_time_ms=round((time.monotonic() - started) * 1000),
-            error=str(exc),
-        )
+
+    raise AssertionError("HTTP retry loop exhausted without returning a result")
 
 
 def probe_url_resilient(
@@ -178,6 +304,7 @@ def probe_url_resilient(
     max_body_bytes: int,
     max_redirects: int,
     connect_ip: str | None = None,
+    request_budget: OutboundRequestBudget | None = None,
 ) -> HttpProbeResult:
     """Collect content from invalid-TLS endpoints while retaining the trust failure."""
     primary = probe_url(
@@ -188,12 +315,12 @@ def probe_url_resilient(
         max_redirects,
         connect_ip,
         True,
+        request_budget=request_budget,
     )
-    error_text = (primary.error or "").lower()
     if (
         urlsplit(requested_url).scheme != "https"
         or primary.status_code is not None
-        or not any(marker in error_text for marker in ("certificate verify failed", "certificate_verify_failed", "ssl: certificate"))
+        or not _is_tls_verification_failure(primary)
     ):
         return primary
 
@@ -205,16 +332,29 @@ def probe_url_resilient(
         max_redirects,
         connect_ip,
         False,
+        request_budget=request_budget,
     )
     if fallback.status_code is not None:
-        return HttpProbeResult(
-            **{
-                **fallback.__dict__,
-                "error": f"TLS verification failed; response collected with verification disabled: {primary.error}",
-                "tls_verified": False,
-            }
+        return replace(
+            fallback,
+            error=f"TLS verification failed; response collected with verification disabled: {primary.error}",
+            error_type="tls_verification_failed",
+            tls_verified=False,
+            attempts=primary.attempts + fallback.attempts,
+            wire_requests=primary.wire_requests + fallback.wire_requests,
         )
-    return primary
+    if fallback.error_type == "request_budget_exhausted":
+        return replace(
+            fallback,
+            error=f"{fallback.error} TLS verification had already failed: {primary.error}",
+            attempts=primary.attempts + fallback.attempts,
+            wire_requests=primary.wire_requests + fallback.wire_requests,
+        )
+    return replace(
+        primary,
+        attempts=primary.attempts + fallback.attempts,
+        wire_requests=primary.wire_requests + fallback.wire_requests,
+    )
 
 
 def probe_http(
@@ -225,13 +365,23 @@ def probe_http(
     max_body_bytes: int = 65536,
     max_redirects: int = 5,
     connect_ip: str | None = None,
+    request_budget: OutboundRequestBudget | None = None,
 ) -> list[HttpProbeResult]:
     targets = http_targets(hostname, open_ports)
     max_workers = max(1, min(concurrency, len(targets)))
     by_target: dict[str, HttpProbeResult] = {}
     with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="http-probe") as pool:
         future_to_target = {
-            pool.submit(probe_url_resilient, target, hostname, timeout, max_body_bytes, max_redirects, connect_ip): target
+            pool.submit(
+                probe_url_resilient,
+                target,
+                hostname,
+                timeout,
+                max_body_bytes,
+                max_redirects,
+                connect_ip,
+                request_budget,
+            ): target
             for target in targets
         }
         for future in as_completed(future_to_target):
@@ -246,5 +396,7 @@ def probe_http(
                     headers={},
                     body_preview="",
                     error=str(exc),
+                    error_type="internal_error",
+                    ip_address=connect_ip,
                 )
     return [by_target[target] for target in targets]

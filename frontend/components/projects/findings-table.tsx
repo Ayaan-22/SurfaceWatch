@@ -65,7 +65,7 @@ export function FindingsTable({ projectId }: { projectId?: string }) {
   const openFindings = rows.filter((row) => row.status.toLowerCase() === "open").length;
   const criticalHighFindings = rows.filter((row) => ["critical", "high"].includes(row.severity.toLowerCase())).length;
   const mediumFindings = rows.filter((row) => row.severity.toLowerCase() === "medium").length;
-  const closedOrAccepted = rows.filter((row) => ["accepted_risk", "accepted risk", "fixed", "false_positive", "false positive"].includes(row.status.toLowerCase())).length;
+  const closedOrAccepted = rows.filter((row) => ["accepted_risk", "accepted risk", "fixed", "false_positive", "false positive", "not_observed", "not observed"].includes(row.status.toLowerCase())).length;
   const affectedAssets = new Set(rows.map((row) => row.asset).filter((asset) => asset && asset !== "Asset")).size;
 
   async function updateStatus(findingId: string, status: string) {
@@ -110,7 +110,7 @@ export function FindingsTable({ projectId }: { projectId?: string }) {
         {loading ? <InlineLoader label="Loading findings" /> : null}
         {error ? <p className="mb-4 rounded-md border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-100">{error}</p> : null}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-slate-400">{closedOrAccepted} accepted, fixed, or false-positive findings</p>
+          <p className="text-sm text-slate-400">{closedOrAccepted} accepted, fixed, false-positive, or no-longer-observed findings</p>
           <div className="grid w-full gap-3 md:w-auto md:grid-cols-4">
             {["Search findings", "Severity", "Category", "Status"].map((label) => (
               <input key={label} className="h-10 rounded-md border border-white/10 bg-surface-950 px-3 text-sm outline-none focus:border-cyan-300/60" placeholder={label} />
@@ -140,6 +140,7 @@ export function FindingsTable({ projectId }: { projectId?: string }) {
                         <option value="accepted_risk">accepted_risk</option>
                         <option value="fixed">fixed</option>
                         <option value="false_positive">false_positive</option>
+                        <option value="not_observed">not_observed</option>
                       </select>
                     ) : (
                       row.status

@@ -1,19 +1,20 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import Asset, Finding, Notification, Project, Scan, ScanAssetResult, ScanLog
+from app.models import Notification, Project, Scan, ScanAssetResult, ScanLog
 from app.models.mixins import utc_now
 from app.routes.deps import CurrentUser, DbSession, get_owned_project
+from app.scanner.diagnostics import aggregate_diagnostics, classify_diagnostic
 from app.scanner.orchestrator import run_project_scan
-from app.scanner.risk_engine import calculate_risk_score
 from app.schemas.scan import ScanAssetResultRead, ScanLogRead, ScanRead, ScanStartRequest
 from app.services.audit import record_audit
-from app.services.risk import sync_project_risk
+from app.services.scan_repair import repair_stale_scan_summary as _repair_stale_scan_summary
+from app.services.scan_repair import sync_scan_summary as _sync_scan_summary
 
 router = APIRouter(tags=["scans"])
 
@@ -30,74 +31,6 @@ def _run_scan_task(scan_id: str) -> None:
         run_project_scan(scan_id, db)
     finally:
         db.close()
-
-
-def _sync_scan_summary(db: DbSession, scan: Scan) -> None:
-    result_rows = list(db.scalars(select(ScanAssetResult).where(ScanAssetResult.scan_id == scan.id)))
-    if result_rows:
-        processed_statuses = {"completed", "partial", "failed", "blocked", "unresolved", "timed_out"}
-        failed_statuses = {"failed", "blocked", "timed_out"}
-        severities: list[str] = []
-        findings_count = 0
-        checks_completed = 0
-        checks_failed = 0
-        for row in result_rows:
-            for observation in row.finding_observations or []:
-                if isinstance(observation, dict):
-                    severity = observation.get("severity")
-                    if isinstance(severity, str):
-                        severities.append(severity)
-                findings_count += 1
-            for check in (row.checks or {}).values():
-                if not isinstance(check, dict):
-                    continue
-                if check.get("status") in {"completed", "skipped"}:
-                    checks_completed += 1
-                elif check.get("status") in {"failed", "error"}:
-                    checks_failed += 1
-        risk_score, _, _ = calculate_risk_score(severities)
-        scan.assets_discovered = len(result_rows)
-        scan.assets_scanned = sum(row.scan_status in processed_statuses for row in result_rows)
-        scan.assets_failed = sum(row.scan_status in failed_statuses for row in result_rows)
-        scan.findings_created = findings_count
-        scan.checks_completed = max(scan.checks_completed, checks_completed)
-        scan.checks_failed = max(scan.checks_failed, checks_failed)
-        scan.risk_score = risk_score
-        return
-
-    assets_scanned = db.scalar(select(func.count()).select_from(Asset).where(Asset.scan_id == scan.id)) or 0
-    severities = list(db.scalars(select(Finding.severity).where(Finding.scan_id == scan.id)))
-    risk_score, _, _ = calculate_risk_score(severities)
-
-    scan.assets_scanned = assets_scanned
-    scan.findings_created = len(severities)
-    scan.risk_score = risk_score
-
-    project = db.get(Project, scan.project_id)
-    if project is not None and scan.status in {"completed", "partial", "cancelled"}:
-        sync_project_risk(db, project)
-        project.last_scan_at = scan.finished_at or project.last_scan_at
-
-
-def _repair_stale_scan_summary(db: DbSession, scan: Scan) -> bool:
-    if scan.status not in {"completed", "partial", "cancelled", "failed"}:
-        return False
-    snapshot_count = db.scalar(
-        select(func.count()).select_from(ScanAssetResult).where(ScanAssetResult.scan_id == scan.id)
-    ) or 0
-    if snapshot_count:
-        # Immutable manifests are authoritative; never compare historical scans
-        # against mutable current-state Asset/Finding ownership.
-        before = (scan.assets_discovered, scan.assets_scanned, scan.assets_failed, scan.findings_created, scan.risk_score)
-        _sync_scan_summary(db, scan)
-        after = (scan.assets_discovered, scan.assets_scanned, scan.assets_failed, scan.findings_created, scan.risk_score)
-        return before != after
-    related_assets = db.scalar(select(func.count()).select_from(Asset).where(Asset.scan_id == scan.id)) or 0
-    related_findings = db.scalar(select(func.count()).select_from(Finding).where(Finding.scan_id == scan.id)) or 0
-    if scan.assets_scanned == related_assets and scan.findings_created == related_findings:
-        return False
-    _sync_scan_summary(db, scan)
-    return True
 
 
 def _active_project_scan(db: DbSession, project_id: str) -> Scan | None:
@@ -210,18 +143,26 @@ def get_scan(scan_id: str, db: DbSession, current_user: CurrentUser) -> Scan:
 
 
 @router.get("/scans/{scan_id}/results", response_model=list[ScanAssetResultRead])
-def get_scan_results(scan_id: str, db: DbSession, current_user: CurrentUser) -> list[ScanAssetResult]:
+def get_scan_results(scan_id: str, db: DbSession, current_user: CurrentUser) -> list[ScanAssetResultRead]:
     scan = db.get(Scan, scan_id)
     if scan is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found.")
     get_owned_project(scan.project_id, db, current_user)
-    return list(
+    rows = list(
         db.scalars(
             select(ScanAssetResult)
             .where(ScanAssetResult.scan_id == scan.id)
             .order_by(ScanAssetResult.hostname.asc())
         )
     )
+    # Normalize historical manifests at the API boundary without deleting raw
+    # endpoint observations or mutating the immutable stored record.
+    return [
+        ScanAssetResultRead.model_validate(row).model_copy(
+            update={"errors": aggregate_diagnostics(row.errors or [])}
+        )
+        for row in rows
+    ]
 
 
 @router.get("/scans/{scan_id}/logs", response_model=list[ScanLogRead])
@@ -245,6 +186,44 @@ def cancel_scan(scan_id: str, db: DbSession, current_user: CurrentUser) -> Scan:
     scan.finished_at = utc_now()
     scan.worker_token = None
     scan.heartbeat_at = scan.finished_at
+    cancellation_reason = "Scan cancelled by the user before this target completed."
+    classification = classify_diagnostic("scan", cancellation_reason, policy_event="scan_cancelled")
+    stages = ["dns", "ports", "http", "tls"]
+    if scan.scan_profile == "aggressive":
+        stages.append("web_exposure")
+    unfinished = list(
+        db.scalars(
+            select(ScanAssetResult).where(
+                ScanAssetResult.scan_id == scan.id,
+                ScanAssetResult.scan_status.in_(["pending", "running"]),
+            )
+        )
+    )
+    for result in unfinished:
+        existing_checks = result.checks if isinstance(result.checks, dict) else {}
+        result.checks = {
+            stage: existing_checks.get(stage)
+            if isinstance(existing_checks.get(stage), dict)
+            and existing_checks[stage].get("status") in {"completed", "failed", "limited", "partial", "skipped"}
+            else {
+                "status": "skipped",
+                "planned": 1,
+                "completed": 0,
+                "error": cancellation_reason,
+            }
+            for stage in stages
+        }
+        result.scan_status = "cancelled"
+        result.finished_at = scan.finished_at
+        result.errors = [
+            *(result.errors or []),
+            {
+                "stage": "scan",
+                "error": cancellation_reason,
+                "policy_event": "scan_cancelled",
+                **classification,
+            },
+        ]
     _sync_scan_summary(db, scan)
     _upsert_cancelled_scan_notification(db, project, scan, current_user.id)
     record_audit(db, "scan.cancelled", current_user.id, "scan", scan.id)

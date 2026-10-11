@@ -77,6 +77,8 @@ class PortCheckResult:
     service_guess: str | None
     banner: str | None = None
     error: str | None = None
+    # Appended for backward-compatible endpoint attribution in immutable scans.
+    ip_address: str | None = None
 
 
 def check_tcp_port(hostname: str, port: int, timeout: float = 1.5) -> PortCheckResult:
@@ -89,7 +91,14 @@ def check_tcp_port(hostname: str, port: int, timeout: float = 1.5) -> PortCheckR
                     banner = sock.recv(120).decode("utf-8", errors="ignore").strip()
                 except OSError:
                     banner = None
-            return PortCheckResult(port=port, protocol="tcp", status="open", service_guess=SERVICE_GUESSES.get(port), banner=banner)
+            return PortCheckResult(
+                port=port,
+                protocol="tcp",
+                status="open",
+                service_guess=SERVICE_GUESSES.get(port),
+                banner=banner,
+                ip_address=hostname,
+            )
     except socket.timeout as exc:
         return PortCheckResult(
             port=port,
@@ -97,6 +106,7 @@ def check_tcp_port(hostname: str, port: int, timeout: float = 1.5) -> PortCheckR
             status="filtered",
             service_guess=SERVICE_GUESSES.get(port),
             error=str(exc) or "connection timed out",
+            ip_address=hostname,
         )
     except OSError as exc:
         # Refusal is a definitive closed result. Routing and name-resolution
@@ -110,6 +120,7 @@ def check_tcp_port(hostname: str, port: int, timeout: float = 1.5) -> PortCheckR
             status=status,
             service_guess=SERVICE_GUESSES.get(port),
             error=None if status == "closed" else str(exc),
+            ip_address=hostname,
         )
 
 
@@ -142,6 +153,7 @@ def check_tcp_ports(
                     status="error",
                     service_guess=SERVICE_GUESSES.get(port),
                     error=str(exc),
+                    ip_address=hostname,
                 )
 
     return [results_by_port[port] for port in ordered_ports]

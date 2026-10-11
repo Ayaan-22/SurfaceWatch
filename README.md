@@ -149,9 +149,12 @@ python -m app.cli scan example.com --authorized
 python -m app.cli scan example.com --aggressive --max-assets 500 --authorized
 python -m app.cli ssl example.com --authorized
 python -m app.cli ports example.com --ports 80,443,8080 --authorized
+python -m app.cli repair-scan-summaries
+python -m app.cli repair-scan-summaries --apply
 ```
 
 Outbound CLI commands require `--authorized` and must only be used against domains you own or are explicitly authorized to assess.
+The historical summary repair command is offline and previews its scan/project changes by default. Add `--apply` to commit the complete selected scope atomically; use `--scan-id` or `--project-id` to narrow it.
 
 ## Safety And Authorization Policy
 
