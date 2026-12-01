@@ -13,6 +13,7 @@ from app.scanner.diagnostics import aggregate_diagnostics, classify_diagnostic
 from app.scanner.orchestrator import run_project_scan
 from app.schemas.scan import ScanAssetResultRead, ScanLogRead, ScanRead, ScanStartRequest
 from app.services.audit import record_audit
+from app.services.scan_repair import manifest_outcome
 from app.services.scan_repair import repair_stale_scan_summary as _repair_stale_scan_summary
 from app.services.scan_repair import sync_scan_summary as _sync_scan_summary
 
@@ -159,7 +160,7 @@ def get_scan_results(scan_id: str, db: DbSession, current_user: CurrentUser) -> 
     # endpoint observations or mutating the immutable stored record.
     return [
         ScanAssetResultRead.model_validate(row).model_copy(
-            update={"errors": aggregate_diagnostics(row.errors or [])}
+            update={"scan_status": manifest_outcome(row), "errors": aggregate_diagnostics(row.errors or [])}
         )
         for row in rows
     ]

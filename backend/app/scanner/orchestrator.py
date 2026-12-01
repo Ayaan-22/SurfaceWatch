@@ -39,6 +39,7 @@ from app.scanner.subdomains import DiscoveryResult, SubdomainCandidate, discover
 from app.scanner.tech_fingerprint import detect_technologies
 from app.scanner.web_exposure import AGGRESSIVE_EXPOSURE_PATHS, analyze_web_exposures, probe_web_exposure_paths
 from app.services.risk import sync_project_risk
+from app.services.scan_repair import sync_scan_summary
 
 logger = logging.getLogger(__name__)
 
@@ -2425,6 +2426,7 @@ def run_project_scan(
 
         clean_assessment = (
             discovery.complete
+            and not partial_reasons
             and not checks_failed
             and not assets_failed
             and targets_assessed == targets_resolved
@@ -2444,7 +2446,7 @@ def run_project_scan(
                     f"Marked {reconciled_findings} previously open finding(s) as not observed.",
                 )
 
-        if discovery.complete:
+        if clean_assessment:
             for stale_asset in db.scalars(select(Asset).where(Asset.project_id == project.id, Asset.status == "active")):
                 if stale_asset.id not in seen_asset_ids and stale_asset.last_seen_at < scan.started_at:
                     stale_asset.status = "inactive"
@@ -2461,7 +2463,7 @@ def run_project_scan(
                         )
                     )
         else:
-            _log(db, scan, "warning", "Asset disappearance reconciliation skipped because discovery coverage was incomplete.")
+            _log(db, scan, "warning", "Asset disappearance reconciliation skipped because scan coverage was incomplete.")
 
         score, _, _ = calculate_risk_score(severities)
         scan.status = "partial" if partial_reasons or checks_failed or assets_failed else "completed"
@@ -2540,52 +2542,44 @@ def run_project_scan(
             pool = None
         db.rollback()
         scan = db.get(Scan, scan_id)
-        if scan is None:
+        if scan is None or scan.status == "cancelled":
             return
         project = db.get(Project, scan.project_id)
         if project is None:
             return
-        was_user_cancel = scan.status == "cancelled"
-        reason = "cancelled by user" if was_user_cancel else str(cancel_exc)
-        pending_status = "cancelled" if was_user_cancel else "not_scanned"
+        reason = str(cancel_exc)
+        stages = ["dns", "ports", "http", "tls"]
+        if scan.scan_profile == "aggressive":
+            stages.append("web_exposure")
         for manifest in db.scalars(
             select(ScanAssetResult).where(
                 ScanAssetResult.scan_id == scan.id,
                 ScanAssetResult.scan_status.in_(["pending", "running"]),
             )
         ):
-            manifest.scan_status = pending_status
+            manifest.scan_status = "not_scanned"
             manifest.finished_at = utc_now()
-            manifest.errors = [{"stage": "scan", "error": reason}]
-        score, _, _ = calculate_risk_score(severities)
-        scan.status = "cancelled" if was_user_cancel else "partial"
+            saved = manifest.checks or {}
+            manifest.checks = {
+                **{stage: _check_summary("skipped", 1, 0, reason) for stage in stages},
+                **saved,
+            }
+            manifest.errors = [*(manifest.errors or []), _diagnostic("scan", reason, error_type="network_timeout")]
+        scan.status = "partial"
         scan.finished_at = utc_now()
-        scan.assets_scanned = assets_scanned
-        scan.targets_resolved = targets_resolved
-        scan.targets_unresolved = targets_unresolved
-        scan.targets_assessed = targets_assessed
-        scan.assets_failed = assets_failed + max(0, scan.assets_discovered - assets_scanned)
-        scan.findings_created = findings_observed
-        scan.checks_completed = checks_completed
-        scan.checks_failed = checks_failed
-        scan.checks_skipped = checks_skipped
-        scan.coverage_percent = _coverage_percent(checks_completed, scan.assets_discovered, expected_checks)
-        scan.resolution_percent = _percent(targets_resolved, scan.assets_discovered)
-        scan.assessment_percent = _percent(targets_assessed, targets_resolved)
-        scan.risk_score = score
         scan.partial_reason = reason
         scan.worker_token = None
         scan.heartbeat_at = utc_now()
-        project_score, _ = sync_project_risk(db, project)
-        project.last_scan_at = scan.finished_at
-        _log(db, scan, "warning", f"Scan stopped early ({reason}). Processed {assets_scanned} candidates.")
+        sync_scan_summary(db, scan)
+        project_score = project.risk_score
+        _log(db, scan, "warning", f"Scan stopped early ({reason}). Recorded outcomes: {scan.assets_scanned}.")
         _upsert_scan_stop_notification(
             db,
             project,
             scan,
-            "Scan cancelled" if was_user_cancel else "Scan timed out with partial results",
+            "Scan timed out with partial results",
             f"{project.company_name} scan {reason}. Coverage: {scan.coverage_percent}%. Risk score: {project_score}.",
-            "scan_cancelled" if was_user_cancel else "scan_completed",
+            "scan_completed",
             project_score,
         )
         db.commit()

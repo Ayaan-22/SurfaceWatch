@@ -126,6 +126,38 @@ export function diagnosticEventCount(items: unknown[]) {
   return items.reduce<number>((total, item, index) => total + presentDiagnostic(item, index).occurrences, 0);
 }
 
+export function coveragePercent(count: number, total: number) {
+  if (total <= 0 || count < 0 || count > total) return null;
+  return (count / total) * 100;
+}
+
+export function formatCoveragePercent(percent: number | null) {
+  if (percent === null) return "—";
+  if (percent > 0 && percent < 0.05) return "<0.1%";
+  if (percent >= 99.95 && percent < 100) return ">99.9%";
+  return `${percent.toFixed(1)}%`;
+}
+
+export function checkStageCoverage(
+  profile: string,
+  candidates: number,
+  completed: number,
+  skipped: number,
+  incomplete: number
+) {
+  const planned = candidates * (profile === "aggressive" ? 5 : 4);
+  const recorded = completed + skipped + incomplete;
+  return { planned, recorded, percent: coveragePercent(completed, planned) };
+}
+
+export function scanLimitationsTitle(status: string, discoveryDegraded: boolean) {
+  if (status === "cancelled") return "Scan cancelled";
+  if (status === "failed") return "Scan failed";
+  if (discoveryDegraded) return "Discovery coverage is degraded";
+  if (status === "completed") return "Scan completed with recorded limitations";
+  return "Scan results are partial";
+}
+
 function normalizeCheckStatus(value: string | null) {
   const status = value?.toLowerCase().replaceAll("-", "_") ?? "unknown";
   if (["completed", "complete", "success", "successful"].includes(status)) return "completed";

@@ -34,15 +34,15 @@ Sheets:
 - Exposure Checks
 - Changes
 - Target Diagnostics
-- Diagnostics (normalized kind, severity, retryability, attempts, policy events, and message)
+- Diagnostics (normalized kind, severity, retryability, policy events, occurrence count, contributing stages, and sample targets)
 - Discovery Sources (status, record count, latency, attempts, error type, and error)
 - Scan Metadata
 
 Every generated report is tied to one selected terminal scan through `reports.scan_id`. New reports read immutable target manifests, so later rescans cannot remove historical assets, findings, ports, headers, TLS observations, or technologies.
 
-The PDF consolidates repeated alias/endpoint observations into remediation groups so a shared edge configuration is presented as one actionable root cause. The Excel export remains the lossless evidence artifact: every per-target finding, endpoint, port, certificate, check, and diagnostic row is retained. HTTP and exposure rows include retry/error/policy metadata; TLS rows include SANs, validity, SHA-256 fingerprint, serial number, signature algorithm, and public-key details; and every endpoint-level operational sheet includes both the hostname's complete DNS set and the concrete assessed endpoint IP.
+The PDF consolidates repeated alias and endpoint observations into remediation groups. The Excel export retains per-target findings and endpoint evidence and groups recurring diagnostics with occurrence counts. HTTP and exposure rows include retry, error, and policy metadata. Exposure rows include recorded outbound request attempts, covering retries, redirects, and TLS fallback when used. Older records can leave this count blank. TLS rows include SANs, validity, SHA-256 fingerprint, serial number, signature algorithm, and public-key details. Endpoint sheets include DNS addresses and the assessed endpoint IP.
 
-Reports use the scan-summary definitions from the API: `assets_discovered` is the admitted candidate count, while the compatibility field `assets_scanned` means terminal candidate outcomes and must not be labeled as assessed targets. `targets_resolved`, `targets_unresolved`, and `targets_assessed` are presented separately. `coverage_percent` is completed planned target stages divided by all planned stages; `resolution_percent` and `assessment_percent` report DNS and resolved-target progress independently. Completed, failed, and skipped check counters describe planned stages rather than raw observation rows.
+Reports use the scan-summary rules from the API. When available, the saved target records provide the counts and risk score directly at export time. `assets_discovered` counts admitted candidates, and `assets_scanned` counts terminal candidate outcomes. `targets_resolved`, `targets_unresolved`, and `targets_assessed` are presented separately. `coverage_percent` is the number of completed stages divided by the planned stage count. `resolution_percent` and `assessment_percent` report DNS and resolved-target progress independently.
 
 Partial scans can be exported, but the partial reason and discovery-source health are displayed prominently. A degraded-discovery report may show 100% assessment of its resolved targets; it must not imply complete external-surface discovery. Risk is based only on observed findings, uses the highest finding severity to select its score band, and is shown next to completeness metrics rather than as evidence of completeness.
 

@@ -1,5 +1,6 @@
 from collections.abc import Generator
 from contextlib import contextmanager
+from datetime import timedelta
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -9,9 +10,10 @@ from sqlalchemy.pool import StaticPool
 from app import models  # noqa: F401
 from app.database import Base, get_db
 from app.main import app
+from app.models.mixins import utc_now
 
 
-FUTURE_AUTH_EXPIRY = "2027-07-03T23:59:59Z"
+FUTURE_AUTH_EXPIRY = (utc_now() + timedelta(days=30)).isoformat()
 
 
 @contextmanager

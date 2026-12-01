@@ -1,5 +1,6 @@
 import json
 import sys
+from datetime import timedelta
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -105,6 +106,9 @@ def test_historical_repair_restores_truthful_coverage_failure_and_risk() -> None
     session_factory = _session_factory()
     with session_factory() as db:
         scan_id, project_id = _legacy_scan(db)
+        latest_time = db.get(Scan, scan_id).finished_at + timedelta(hours=1)
+        db.get(Project, project_id).last_scan_at = latest_time
+        db.commit()
 
         result = repair_historical_scan_summaries(db, scan_id=scan_id)
         db.commit()
@@ -112,6 +116,7 @@ def test_historical_repair_restores_truthful_coverage_failure_and_risk() -> None
         project = db.get(Project, project_id)
         assert scan is not None
         assert project is not None
+        assert project.last_scan_at == latest_time
 
         assert result.to_dict() == {
             "scans_examined": 1,

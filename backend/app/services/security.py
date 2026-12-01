@@ -8,6 +8,11 @@ from app.config import get_settings
 
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+DEMO_ACCOUNT_EMAIL = "demo@surfacewatch.dev"
+
+
+def account_email_allowed(email: str) -> bool:
+    return email.lower() != DEMO_ACCOUNT_EMAIL or get_settings().environment != "production"
 
 
 def hash_password(password: str) -> str:

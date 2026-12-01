@@ -140,6 +140,7 @@ def _validate_settings(settings: Settings) -> None:
         "change-me-in-production",
         "change-this-to-a-long-random-secret",
         "development-only-change-me-32-bytes",
+        "replace-with-at-least-32-random-characters",
     } or len(settings.secret_key) < 32:
         errors.append("SECRET_KEY must be a long random value")
     if settings.database_url.startswith("sqlite"):

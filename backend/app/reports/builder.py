@@ -1,4 +1,5 @@
 import json
+import re
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -6,6 +7,7 @@ from xml.sax.saxutils import escape
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.worksheet.worksheet import Worksheet
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet
@@ -16,9 +18,11 @@ from sqlalchemy.orm import Session
 from app.models import Asset, Change, Finding, Port, Project, Report, Scan, ScanAssetResult, SecurityHeader, SslResult, Technology
 from app.scanner.diagnostics import aggregate_diagnostics, classify_diagnostic
 from app.scanner.report_builder import AUTHORIZED_USE_DISCLAIMER
+from app.services.scan_repair import manifest_outcome, planned_stage_count, summarize_manifests
 
 
 REPORT_DIR = Path("generated_reports")
+_EXCEL_INVALID_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 def _safe_text(value: object) -> str:
@@ -34,10 +38,15 @@ def _pdf_text(value: object) -> str:
 def _excel_value(value: object):
     if isinstance(value, (dict, list)):
         value = json.dumps(value, sort_keys=True, default=str)
-    text = _safe_text(value)
+    text = _EXCEL_INVALID_CHARACTERS.sub("", _safe_text(value)).strip()
     if text.startswith(("=", "+", "-", "@")):
         return f"'{text}"
     return text
+
+
+def _append_excel_row(sheet: Worksheet, values: list[object]) -> None:
+    # Sanitize at insertion so fields introduced in future exports are covered.
+    sheet.append([_excel_value(value) if isinstance(value, (str, list, dict)) else value for value in values])
 
 
 def _excel_datetime(value: object):
@@ -112,53 +121,37 @@ def _percent(numerator: int, denominator: int) -> int:
 
 
 def _scan_metrics(scan: Scan, result_rows: list[ScanAssetResult]) -> dict[str, int]:
-    """Return truthful scan metrics, deriving historical rows that predate the counters."""
-    target_counters_recorded = any((scan.targets_resolved, scan.targets_unresolved, scan.targets_assessed))
-    if result_rows and not target_counters_recorded:
-        resolved = sum(bool(row.ip_addresses) for row in result_rows)
-        unresolved = sum(row.scan_status == "unresolved" for row in result_rows)
-        assessed = sum(row.scan_status in {"completed", "partial"} for row in result_rows)
-    else:
-        resolved = scan.targets_resolved
-        unresolved = scan.targets_unresolved
-        assessed = scan.targets_assessed
+    """Use saved target evidence when present and retain counters for pre-manifest scans."""
+    summary = summarize_manifests(result_rows, scan.scan_profile) if result_rows else {}
 
-    candidates = scan.assets_discovered or (len(result_rows) if result_rows else 0)
-    processed_statuses = {
-        "completed",
-        "partial",
-        "failed",
-        "blocked",
-        "unresolved",
-        "timed_out",
-        "cancelled",
-        "not_scanned",
-    }
-    outcomes = scan.assets_scanned or (
-        sum(row.scan_status in processed_statuses for row in result_rows) if result_rows else 0
-    )
-    candidate_outcome_percent = _percent(outcomes, candidates)
-    check_execution_percent = scan.coverage_percent
-    resolution_percent = scan.resolution_percent or _percent(resolved, candidates)
-    assessment_percent = scan.assessment_percent or _percent(assessed, resolved)
-    blocked = sum(row.scan_status == "blocked" for row in result_rows) if result_rows else 0
-    failed = sum(row.scan_status in {"failed", "timed_out"} for row in result_rows) if result_rows else scan.assets_failed
-    partial = sum(row.scan_status == "partial" for row in result_rows) if result_rows else 0
-    completed = sum(row.scan_status == "completed" for row in result_rows) if result_rows else max(0, assessed - partial)
+    def metric(field: str) -> int:
+        return summary[field] if result_rows else getattr(scan, field)
+
+    candidates = metric("assets_discovered")
+    outcomes = metric("assets_scanned")
+    resolved = metric("targets_resolved")
+    assessed = metric("targets_assessed")
+    statuses = Counter(row.scan_status for row in result_rows)
     return {
         "candidates": candidates,
         "outcomes": outcomes,
         "resolved": resolved,
-        "unresolved": unresolved,
+        "unresolved": metric("targets_unresolved"),
         "assessed": assessed,
-        "blocked": blocked,
-        "failed": failed,
-        "partial": partial,
-        "completed": completed,
-        "candidate_outcome_percent": candidate_outcome_percent,
-        "check_execution_percent": check_execution_percent,
-        "resolution_percent": resolution_percent,
-        "assessment_percent": assessment_percent,
+        "blocked": statuses["blocked"],
+        "failed": metric("assets_failed"),
+        "partial": statuses["partial"],
+        "completed": statuses["completed"] if result_rows else assessed,
+        "candidate_outcome_percent": _percent(outcomes, candidates),
+        "check_execution_percent": metric("coverage_percent"),
+        "resolution_percent": metric("resolution_percent") or _percent(resolved, candidates),
+        "assessment_percent": metric("assessment_percent") or _percent(assessed, resolved),
+        "checks_completed": metric("checks_completed"),
+        "checks_skipped": metric("checks_skipped"),
+        "checks_failed": metric("checks_failed"),
+        "checks_planned": planned_stage_count(candidates, scan.scan_profile),
+        "findings": metric("findings_created"),
+        "risk_score": metric("risk_score"),
     }
 
 
@@ -274,7 +267,7 @@ def build_pdf_report(db: Session, project: Project, report: Report) -> Path:
         Paragraph(f"Domain: {_pdf_text(project.main_domain)}", styles["Normal"]),
         Paragraph(f"Scan: {_pdf_text(scan.scan_profile).title()} profile on {_pdf_text(_scan_date(scan))}", styles["Normal"]),
         Paragraph(f"Scan ID: {_pdf_text(scan.id)}", styles["Normal"]),
-        Paragraph(f"Scan risk score: {scan.risk_score}", styles["Normal"]),
+        Paragraph(f"Scan risk score: {metrics['risk_score']}", styles["Normal"]),
         Paragraph(f"Scan status: {_pdf_text(scan.status)}", styles["Normal"]),
         Paragraph(
             f"Candidate outcome coverage: {metrics['candidate_outcome_percent']}% "
@@ -293,12 +286,13 @@ def build_pdf_report(db: Session, project: Project, report: Report) -> Path:
         ),
         Paragraph(
             f"Target outcomes: {metrics['completed']} complete, {metrics['partial']} partial, "
-            f"{metrics['blocked']} policy-blocked, {metrics['failed']} failed/timed out",
+            f"{metrics['blocked']} policy-blocked, {metrics['failed']} operational failures",
             styles["Normal"],
         ),
         Paragraph(
-            f"Checks: {scan.checks_completed} completed, {scan.checks_skipped} skipped, "
-            f"{scan.checks_failed} incomplete/failed ({metrics['check_execution_percent']}% stage completion)",
+            f"Checks: {metrics['checks_completed']}/{metrics['checks_planned']} planned stages completed, "
+            f"{metrics['checks_skipped']} skipped, "
+            f"{metrics['checks_failed']} incomplete/failed ({metrics['check_execution_percent']}% stage completion)",
             styles["Normal"],
         ),
         Paragraph(f"Execution attempt: {scan.attempt_count}", styles["Normal"]),
@@ -412,7 +406,7 @@ def build_pdf_report(db: Session, project: Project, report: Report) -> Path:
                 [
                     Paragraph(_pdf_text(result.hostname), styles["BodyText"]),
                     _pdf_text(result.discovery_status),
-                    _pdf_text(result.scan_status),
+                    _pdf_text(manifest_outcome(result)),
                     _pdf_text(result.risk_level),
                     Paragraph(_pdf_text(", ".join(result.ip_addresses or [])), styles["BodyText"]),
                     Paragraph(_pdf_text(result.source), styles["BodyText"]),
@@ -464,13 +458,13 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
 
     summary = workbook.active
     summary.title = "Summary"
-    summary.append(["Project", project.company_name])
-    summary.append(["Domain", project.main_domain])
-    summary.append(["Scan ID", scan.id])
-    summary.append(["Scan Profile", scan.scan_profile])
+    _append_excel_row(summary, ["Project", project.company_name])
+    _append_excel_row(summary, ["Domain", project.main_domain])
+    _append_excel_row(summary, ["Scan ID", scan.id])
+    _append_excel_row(summary, ["Scan Profile", scan.scan_profile])
     summary.append(["Scan Date", _excel_datetime(_scan_date(scan))])
-    summary.append(["Scan Status", scan.status])
-    summary.append(["Scan Risk Score", scan.risk_score])
+    _append_excel_row(summary, ["Scan Status", scan.status])
+    summary.append(["Scan Risk Score", metrics["risk_score"]])
     summary.append(["Candidate Outcome Coverage Percent", metrics["candidate_outcome_percent"]])
     summary.append(["Check Execution Percent", metrics["check_execution_percent"]])
     summary.append(["Candidate Hostnames Collected", metrics["candidates"]])
@@ -483,16 +477,17 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
     summary.append(["Targets Completed", metrics["completed"]])
     summary.append(["Targets Partial", metrics["partial"]])
     summary.append(["Targets Policy Blocked", metrics["blocked"]])
-    summary.append(["Targets Failed or Timed Out", metrics["failed"]])
-    summary.append(["Checks Completed", scan.checks_completed])
+    summary.append(["Operational Target Failures", metrics["failed"]])
+    summary.append(["Checks Completed", metrics["checks_completed"]])
     # Keep the historical workbook contract: Last Heartbeat occupies B22.
     # Additional outcome counters remain available below it.
     summary.append(["Last Heartbeat", _excel_datetime(scan.heartbeat_at)])
-    summary.append(["Checks Skipped", scan.checks_skipped])
-    summary.append(["Check Stages Incomplete or Failed", scan.checks_failed])
+    summary.append(["Checks Skipped", metrics["checks_skipped"]])
+    summary.append(["Check Stages Incomplete or Failed", metrics["checks_failed"]])
     summary.append(["Execution Attempt", scan.attempt_count])
     summary.append(["Partial Reason", _excel_value(scan.partial_reason)])
     summary.append(["Disclaimer", AUTHORIZED_USE_DISCLAIMER])
+    summary.append(["Check Stages Planned", metrics["checks_planned"]])
 
     sheets = {
         "Assets": ["Hostname", "Type", "IP", "Discovery Status", "Scan Status", "Risk", "First Seen", "Last Seen"],
@@ -503,12 +498,12 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
         "Security Headers": ["Asset ID", "Hostname", "IP Addresses", "Header", "Present", "Value", "Risk", "Recommendation", "Endpoint", "Rule ID", "Issue", "Endpoint IP"],
         "SSL TLS": ["Asset ID", "Hostname", "IP Addresses", "Port", "Issuer", "Common Name", "Valid Until", "Days Until Expiry", "Status", "TLS Version", "Cipher", "Verified", "Error", "SANs", "Valid From", "Verification Error", "Fingerprint SHA256", "Serial Number", "Signature Algorithm", "Public Key Algorithm", "Public Key Bits", "Endpoint IP"],
         "Technologies": ["Asset ID", "Hostname", "IP Addresses", "Name", "Category", "Confidence", "Evidence", "Endpoint", "Endpoint IP"],
-        "Exposure Checks": ["Asset ID", "Hostname", "IP Addresses", "Requested URL", "Final URL", "Path", "Status Code", "Content Type", "Captured Bytes", "TLS Verified", "Response Time MS", "Redirect Chain", "Error", "Error Type", "Attempts", "Policy Event", "Endpoint IP"],
+        "Exposure Checks": ["Asset ID", "Hostname", "IP Addresses", "Requested URL", "Final URL", "Path", "Status Code", "Content Type", "Captured Bytes", "TLS Verified", "Response Time MS", "Redirect Chain", "Error", "Error Type", "Attempts", "Policy Event", "Endpoint IP", "Wire Request Attempts"],
         "Changes": ["Asset ID", "Hostname", "IP Addresses", "Change Type", "Old Value", "New Value", "Severity", "Detected At"],
         "Target Diagnostics": ["Hostname", "Discovery Status", "Scan Status", "Source", "IP Addresses", "Checks", "Diagnostics"],
-        "Diagnostics": ["Hostname", "Stage", "Kind", "Severity", "Retryable", "Target", "Error Type", "Attempts", "Policy Event", "Message"],
+        "Diagnostics": ["Hostname", "Stage", "Kind", "Severity", "Retryable", "Target", "Error Type", "Attempts", "Policy Event", "Message", "Occurrences", "Stages", "Sample Targets"],
         "Discovery Sources": ["Source", "Status", "Records", "Duration MS", "Attempts", "Error Type", "Error"],
-        "Scan Metadata": ["Scan ID", "Status", "Started", "Finished", "Attempt", "Heartbeat", "Candidate Hostnames Collected", "Candidate Outcomes Recorded", "Targets Resolved", "Targets Unresolved", "Targets Assessed", "Targets Completed", "Targets Partial", "Targets Policy Blocked", "Targets Failed or Timed Out", "Findings", "Checks Completed", "Checks Skipped", "Checks Failed", "Candidate Outcome Coverage Percent", "Check Execution Percent", "Resolution Percent", "Assessment Percent", "Risk Score"],
+        "Scan Metadata": ["Scan ID", "Status", "Started", "Finished", "Attempt", "Heartbeat", "Candidate Hostnames Collected", "Candidate Outcomes Recorded", "Targets Resolved", "Targets Unresolved", "Targets Assessed", "Targets Completed", "Targets Partial", "Targets Policy Blocked", "Operational Target Failures", "Findings", "Checks Completed", "Checks Skipped", "Check Stages Incomplete or Failed", "Candidate Outcome Coverage Percent", "Check Execution Percent", "Resolution Percent", "Assessment Percent", "Risk Score", "Check Stages Planned"],
     }
     for title, headers in sheets.items():
         sheet = workbook.create_sheet(title)
@@ -522,28 +517,31 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
 
     if result_rows:
         for result in result_rows:
+            outcome = manifest_outcome(result)
             asset_identity = [
                 _excel_value(result.asset_id or result.hostname),
                 _excel_value(result.hostname),
                 _excel_value(", ".join(result.ip_addresses or [])),
             ]
-            workbook["Assets"].append(
+            _append_excel_row(
+                workbook["Assets"],
                 [
                     _excel_value(result.hostname),
                     "domain" if result.hostname == project.main_domain else "subdomain",
                     _excel_value(", ".join(result.ip_addresses or [])),
                     result.discovery_status,
-                    result.scan_status,
+                    outcome,
                     result.risk_level,
                     _excel_datetime(result.started_at or result.created_at),
                     _excel_datetime(result.finished_at or result.updated_at),
                 ]
             )
-            workbook["Target Diagnostics"].append(
+            _append_excel_row(
+                workbook["Target Diagnostics"],
                 [
                     _excel_value(result.hostname),
                     result.discovery_status,
-                    result.scan_status,
+                    outcome,
                     _excel_value(result.source),
                     _excel_value(result.ip_addresses),
                     _excel_value(result.checks),
@@ -558,7 +556,8 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
                         error_type=_safe_text(http.get("error_type")) or None,
                         policy_event=_safe_text(http.get("policy_event")) or None,
                     )
-                    workbook["HTTP Endpoints"].append(
+                    _append_excel_row(
+                        workbook["HTTP Endpoints"],
                         [
                             *asset_identity,
                             _excel_value(http.get("requested_url")),
@@ -578,7 +577,8 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
             for finding in result.finding_observations or []:
                 if not isinstance(finding, dict):
                     continue
-                workbook["Findings"].append(
+                _append_excel_row(
+                    workbook["Findings"],
                     [
                         _excel_value(finding.get("severity")),
                         _excel_value(finding.get("category")),
@@ -614,12 +614,13 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
                         _excel_value(port.get("banner")),
                         _excel_value(port.get("error")),
                     ]
-                    workbook["Port Results"].append([*port_row, _excel_value(port.get("ip_address"))])
+                    _append_excel_row(workbook["Port Results"], [*port_row, _excel_value(port.get("ip_address"))])
                     if port.get("status") == "open":
-                        workbook["Open Ports"].append([*port_row[:-1], _excel_value(port.get("ip_address"))])
+                        _append_excel_row(workbook["Open Ports"], [*port_row[:-1], _excel_value(port.get("ip_address"))])
             for header in result.header_observations or []:
                 if isinstance(header, dict):
-                    workbook["Security Headers"].append(
+                    _append_excel_row(
+                        workbook["Security Headers"],
                         [
                             *asset_identity,
                             _excel_value(header.get("header_name")),
@@ -635,7 +636,8 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
                     )
             for tls in result.tls_observations or []:
                 if isinstance(tls, dict):
-                    workbook["SSL TLS"].append(
+                    _append_excel_row(
+                        workbook["SSL TLS"],
                         [
                             *asset_identity,
                             tls.get("port", 443),
@@ -661,7 +663,8 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
                     )
             for technology in result.technology_observations or []:
                 if isinstance(technology, dict):
-                    workbook["Technologies"].append(
+                    _append_excel_row(
+                        workbook["Technologies"],
                         [
                             *asset_identity,
                             _excel_value(technology.get("name")),
@@ -674,29 +677,36 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
                     )
             for diagnostic in aggregate_diagnostics(result.errors or []):
                 if isinstance(diagnostic, dict):
+                    stage = diagnostic.get("stage")
+                    target = diagnostic.get("target")
                     inferred = classify_diagnostic(
-                        _safe_text(diagnostic.get("stage")) or "scan",
+                        _safe_text(stage) or "scan",
                         _safe_text(diagnostic.get("error")) or None,
                         error_type=_safe_text(diagnostic.get("error_type")) or None,
                         policy_event=_safe_text(diagnostic.get("policy_event")) or None,
                     )
-                    workbook["Diagnostics"].append(
+                    _append_excel_row(
+                        workbook["Diagnostics"],
                         [
                             _excel_value(result.hostname),
-                            _excel_value(diagnostic.get("stage")),
+                            _excel_value(stage),
                             _excel_value(diagnostic.get("kind") or inferred["kind"]),
                             _excel_value(diagnostic.get("severity") or inferred["severity"]),
                             diagnostic.get("retryable") if diagnostic.get("retryable") is not None else inferred["retryable"],
-                            _excel_value(diagnostic.get("target")),
+                            _excel_value(target),
                             _excel_value(diagnostic.get("error_type")),
                             diagnostic.get("attempts"),
                             _excel_value(diagnostic.get("policy_event")),
                             _excel_value(diagnostic.get("error")),
+                            diagnostic.get("occurrences", 1),
+                            _excel_value(diagnostic.get("stages") or ([stage] if stage else [])),
+                            _excel_value(diagnostic.get("sample_targets") or ([target] if target else [])),
                         ]
                     )
             for exposure in result.exposure_observations or []:
                 if isinstance(exposure, dict):
-                    workbook["Exposure Checks"].append(
+                    _append_excel_row(
+                        workbook["Exposure Checks"],
                         [
                             *asset_identity,
                             _excel_value(exposure.get("requested_url")),
@@ -713,6 +723,7 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
                             exposure.get("attempts"),
                             _excel_value(exposure.get("policy_event")),
                             _excel_value(exposure.get("ip_address")),
+                            exposure.get("wire_requests"),
                         ]
                     )
     else:
@@ -721,10 +732,11 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
             key=lambda asset: asset.hostname,
         )
         for asset in legacy_assets:
-            workbook["Assets"].append([_excel_value(asset.hostname), asset.asset_type, _excel_value(asset.ip_address), asset.status, "completed", asset.risk_level, _excel_datetime(asset.first_seen_at), _excel_datetime(asset.last_seen_at)])
+            _append_excel_row(workbook["Assets"], [_excel_value(asset.hostname), asset.asset_type, _excel_value(asset.ip_address), asset.status, "completed", asset.risk_level, _excel_datetime(asset.first_seen_at), _excel_datetime(asset.last_seen_at)])
         for finding in db.scalars(select(Finding).where(Finding.project_id == project.id, Finding.scan_id == scan.id).order_by(Finding.last_seen_at.desc())):
             hostname, ip_addresses = asset_context.get(finding.asset_id, ("", ""))
-            workbook["Findings"].append(
+            _append_excel_row(
+                workbook["Findings"],
                 [
                     finding.severity,
                     finding.category,
@@ -752,15 +764,16 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
         for port in db.scalars(select(Port).where(Port.project_id == project.id, Port.scan_id == scan.id).order_by(Port.port.asc())):
             hostname, ip_addresses = asset_context.get(port.asset_id, ("", ""))
             port_row = [port.asset_id, hostname, ip_addresses, port.port, port.protocol, port.status, port.service_guess, _excel_value(port.banner)]
-            workbook["Port Results"].append([*port_row, "", ""])
+            _append_excel_row(workbook["Port Results"], [*port_row, "", ""])
             if port.status == "open":
-                workbook["Open Ports"].append([*port_row, ""])
+                _append_excel_row(workbook["Open Ports"], [*port_row, ""])
         for header in db.scalars(select(SecurityHeader).where(SecurityHeader.project_id == project.id, SecurityHeader.scan_id == scan.id).order_by(SecurityHeader.header_name.asc())):
             hostname, ip_addresses = asset_context.get(header.asset_id, ("", ""))
-            workbook["Security Headers"].append([header.asset_id, hostname, ip_addresses, header.header_name, header.present, _excel_value(header.value), header.risk_level, _excel_value(header.recommendation), "", "", None, ""])
+            _append_excel_row(workbook["Security Headers"], [header.asset_id, hostname, ip_addresses, header.header_name, header.present, _excel_value(header.value), header.risk_level, _excel_value(header.recommendation), "", "", None, ""])
         for ssl_result in db.scalars(select(SslResult).where(SslResult.project_id == project.id, SslResult.scan_id == scan.id)):
             hostname, ip_addresses = asset_context.get(ssl_result.asset_id, ("", ""))
-            workbook["SSL TLS"].append(
+            _append_excel_row(
+                workbook["SSL TLS"],
                 [
                     ssl_result.asset_id,
                     hostname,
@@ -788,17 +801,18 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
             )
         for technology in db.scalars(select(Technology).where(Technology.project_id == project.id, Technology.scan_id == scan.id).order_by(Technology.name.asc())):
             hostname, ip_addresses = asset_context.get(technology.asset_id, ("", ""))
-            workbook["Technologies"].append([technology.asset_id, hostname, ip_addresses, _excel_value(technology.name), _excel_value(technology.category), technology.confidence, _excel_value(technology.evidence), "", ""])
+            _append_excel_row(workbook["Technologies"], [technology.asset_id, hostname, ip_addresses, _excel_value(technology.name), _excel_value(technology.category), technology.confidence, _excel_value(technology.evidence), "", ""])
     for change in db.scalars(select(Change).where(Change.project_id == project.id, Change.scan_id == scan.id).order_by(Change.detected_at.desc())):
         hostname, ip_addresses = asset_context.get(change.asset_id, ("", ""))
-        workbook["Changes"].append([change.asset_id, hostname, ip_addresses, change.change_type, _excel_value(change.old_value), _excel_value(change.new_value), change.severity, _excel_datetime(change.detected_at)])
+        _append_excel_row(workbook["Changes"], [change.asset_id, hostname, ip_addresses, change.change_type, _excel_value(change.old_value), _excel_value(change.new_value), change.severity, _excel_datetime(change.detected_at)])
 
     discovery_metadata = scan.discovery_metadata if isinstance(scan.discovery_metadata, dict) else {}
     discovery_sources = discovery_metadata.get("sources", {})
     if isinstance(discovery_sources, dict):
         for source_name, source_metadata in sorted(discovery_sources.items()):
             metadata = source_metadata if isinstance(source_metadata, dict) else {}
-            workbook["Discovery Sources"].append(
+            _append_excel_row(
+                workbook["Discovery Sources"],
                 [
                     _excel_value(source_name),
                     _excel_value(metadata.get("status")),
@@ -809,7 +823,8 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
                     _excel_value(metadata.get("error")),
                 ]
             )
-    workbook["Scan Metadata"].append(
+    _append_excel_row(
+        workbook["Scan Metadata"],
         [
             scan.id,
             scan.status,
@@ -826,15 +841,16 @@ def build_excel_report(db: Session, project: Project, report: Report) -> Path:
             metrics["partial"],
             metrics["blocked"],
             metrics["failed"],
-            scan.findings_created,
-            scan.checks_completed,
-            scan.checks_skipped,
-            scan.checks_failed,
+            metrics["findings"],
+            metrics["checks_completed"],
+            metrics["checks_skipped"],
+            metrics["checks_failed"],
             metrics["candidate_outcome_percent"],
             metrics["check_execution_percent"],
             metrics["resolution_percent"],
             metrics["assessment_percent"],
-            scan.risk_score,
+            metrics["risk_score"],
+            metrics["checks_planned"],
         ]
     )
 

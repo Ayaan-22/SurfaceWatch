@@ -1,5 +1,6 @@
 from collections.abc import Generator
 from contextlib import contextmanager
+from datetime import timedelta
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -8,10 +9,11 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.main import app
+from app.models.mixins import utc_now
 from app import models  # noqa: F401
 
 
-FUTURE_AUTH_EXPIRY = "2027-07-03T23:59:59Z"
+FUTURE_AUTH_EXPIRY = (utc_now() + timedelta(days=30)).isoformat()
 
 
 @contextmanager
@@ -43,6 +45,23 @@ def test_protected_projects_requires_authentication() -> None:
     with _client() as client:
         response = client.get("/api/v1/projects")
         assert response.status_code == 401
+
+
+def test_production_rejects_existing_demo_account_and_its_token(monkeypatch) -> None:
+    from app.services import security
+
+    credentials = {"email": security.DEMO_ACCOUNT_EMAIL, "password": "LocalDemoPass123!"}
+    with _client() as client:
+        assert client.post("/api/v1/auth/register", json={**credentials, "full_name": "Local Demo"}).status_code == 201
+        local_login = client.post("/api/v1/auth/login", json=credentials)
+        assert local_login.status_code == 200
+        headers = {"Authorization": f"Bearer {local_login.json()['access_token']}"}
+        assert client.get("/api/v1/auth/me", headers=headers).status_code == 200
+
+        production = security.get_settings().model_copy(update={"environment": "production"})
+        monkeypatch.setattr(security, "get_settings", lambda: production)
+        assert client.post("/api/v1/auth/login", json=credentials).status_code == 401
+        assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
 
 
 def test_register_login_and_project_crud() -> None:

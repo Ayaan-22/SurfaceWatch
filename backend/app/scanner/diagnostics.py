@@ -281,14 +281,17 @@ def _canonical_endpoint_target(target: object | None) -> str:
     endpoint, separator, via = raw_target.partition(" via ")
     authority = endpoint
     if "://" in endpoint:
-        parsed = urlsplit(endpoint)
-        if parsed.hostname:
-            try:
+        try:
+            parsed = urlsplit(endpoint)
+            if parsed.hostname:
                 port = parsed.port
-            except ValueError:
-                port = None
-            port = port or (443 if parsed.scheme.lower() == "https" else 80)
-            authority = f"{parsed.hostname.lower()}:{port}"
+                if port is None:
+                    port = 443 if parsed.scheme.lower() == "https" else 80
+                authority = f"{parsed.hostname.lower()}:{port}"
+        except ValueError:
+            # Keep historical malformed authorities readable and avoid
+            # grouping them with a different, valid endpoint.
+            pass
     else:
         authority = endpoint.rstrip("/").lower()
     if separator and via.strip():
@@ -326,8 +329,26 @@ def _diagnostic_fingerprint(diagnostic: dict) -> tuple[str, ...]:
     )
 
 
+def _historical_diagnostic(source: object) -> dict:
+    if isinstance(source, dict) and source:
+        return dict(source)
+    if isinstance(source, str) and source.strip():
+        message = source.strip()
+    else:
+        message = f"Unstructured stored diagnostic: {source!r}"
+    return {"stage": "scan", "error": message, **_classification("observation", "")}
+
+
+def _diagnostic_strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
 def aggregate_diagnostics(
-    diagnostics: Iterable[dict],
+    diagnostics: Iterable[object],
     *,
     max_sample_targets: int = 5,
 ) -> list[dict]:
@@ -347,7 +368,7 @@ def aggregate_diagnostics(
     order: list[tuple[str, ...]] = []
 
     for source in diagnostics:
-        diagnostic = dict(source)
+        diagnostic = _historical_diagnostic(source)
         if diagnostic.get("kind") == "target_unresolved":
             # Normalize historical records created before unresolved candidates
             # were correctly treated as informational outcomes.
@@ -355,21 +376,16 @@ def aggregate_diagnostics(
         fingerprint = _diagnostic_fingerprint(diagnostic)
         try:
             occurrence_count = max(1, int(diagnostic.get("occurrences") or 1))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             occurrence_count = 1
-        stages = {
-            str(stage)
-            for stage in diagnostic.get("stages", [])
-            if stage
-        }
-        if diagnostic.get("stage"):
-            stages.add(str(diagnostic["stage"]))
+        stages = set(_diagnostic_strings(diagnostic.get("stages")))
+        stages.update(_diagnostic_strings(diagnostic.get("stage")))
         targets: list[str] = []
-        sample_targets = diagnostic.get("sample_targets", [])
-        target_candidates = sample_targets if sample_targets else [diagnostic.get("target")]
+        sample_targets = _diagnostic_strings(diagnostic.get("sample_targets"))
+        target_candidates = sample_targets or _diagnostic_strings(diagnostic.get("target"))
         for candidate in target_candidates:
-            if candidate and str(candidate) not in targets:
-                targets.append(str(candidate))
+            if candidate not in targets:
+                targets.append(candidate)
         attempts = diagnostic.get("attempts")
 
         if fingerprint not in grouped:
@@ -412,8 +428,9 @@ def aggregate_diagnostics(
             diagnostic["sample_targets"] = meta["targets"][: max(1, max_sample_targets)]
         if fingerprint[0] == "tls_validation":
             diagnostic["target"] = fingerprint[2]
+            error_type = diagnostic.get("error_type")
             if ":" not in fingerprint[1] and (
-                not diagnostic.get("error_type") or diagnostic["error_type"] in _GENERIC_TLS_ERROR_TYPES
+                not isinstance(error_type, str) or not error_type or error_type in _GENERIC_TLS_ERROR_TYPES
             ):
                 diagnostic["error_type"] = fingerprint[1]
         elif fingerprint[0] == "transport":

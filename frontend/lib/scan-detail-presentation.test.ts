@@ -1,13 +1,43 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  checkStageCoverage,
+  coveragePercent,
   diagnosticEventCount,
+  formatCoveragePercent,
   groupDiagnosticRecords,
+  scanLimitationsTitle,
   summarizeCheckStages,
   summarizeDiagnosticSeverities
 } from "./scan-detail-presentation";
 
 describe("scan detail presentation", () => {
+  it("calculates stage completion against the profile plan even when recorded outcomes differ", () => {
+    const partial = checkStageCoverage("aggressive", 124, 383, 214, 20);
+    expect(partial).toMatchObject({ planned: 620, recorded: 617 });
+    expect(formatCoveragePercent(partial.percent)).toBe("61.8%");
+
+    const supplementary = checkStageCoverage("safe", 2, 5, 3, 1);
+    expect(supplementary).toMatchObject({ planned: 8, recorded: 9, percent: 62.5 });
+  });
+
+  it("distinguishes unavailable coverage and rounded values from zero or full coverage", () => {
+    expect(checkStageCoverage("safe", 0, 0, 0, 0).percent).toBeNull();
+    expect(formatCoveragePercent(coveragePercent(0, 0))).toBe("—");
+    expect(formatCoveragePercent(coveragePercent(0, 10))).toBe("0.0%");
+    expect(formatCoveragePercent(coveragePercent(1, 10_000))).toBe("<0.1%");
+    expect(formatCoveragePercent(coveragePercent(9_999, 10_000))).toBe(">99.9%");
+    expect(formatCoveragePercent(coveragePercent(10, 10))).toBe("100.0%");
+    expect(coveragePercent(11, 10)).toBeNull();
+  });
+
+  it("identifies cancellation and failure even with degraded discovery", () => {
+    expect(scanLimitationsTitle("cancelled", true)).toBe("Scan cancelled");
+    expect(scanLimitationsTitle("failed", true)).toBe("Scan failed");
+    expect(scanLimitationsTitle("partial", false)).toBe("Scan results are partial");
+    expect(scanLimitationsTitle("partial", true)).toBe("Discovery coverage is degraded");
+  });
+
   it("groups repeated diagnostics without dropping immutable records", () => {
     const repeated = {
       kind: "tls_validation",

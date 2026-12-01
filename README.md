@@ -43,7 +43,7 @@ The fastest local demo uses the backend's default SQLite database. Run these com
 ### 1. Start The Backend
 
 ```powershell
-cd C:\Users\Home\Desktop\SurfaceWatch\backend
+cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
@@ -63,12 +63,14 @@ Keep this terminal open. The API will be available at:
 Open a second PowerShell terminal and run:
 
 ```powershell
-cd C:\Users\Home\Desktop\SurfaceWatch\frontend
-npm install
+cd frontend
+npm ci
 npm run dev
 ```
 
 Open the app at `http://localhost:3000`.
+
+The development command uses Webpack to avoid a Turbopack hot-reload crash observed on Windows.
 
 Demo login:
 
@@ -91,18 +93,21 @@ Then log in at `http://localhost:3000/login`.
 
 ## Docker Compose Setup
 
-Use this path when you want PostgreSQL and Redis running in containers.
+Use this path when you want PostgreSQL and Redis running in containers. Run from the repository root.
 
 ```powershell
-cd C:\Users\Home\Desktop\SurfaceWatch
 Copy-Item .env.example .env
+```
+
+Set `POSTGRES_PASSWORD` to a random URL-safe value and `SECRET_KEY` to a separate random value of at least 32 characters. Then start the stack.
+
+```powershell
 docker compose up --build
 ```
 
-In another terminal, seed demo data inside the backend container:
+For development only, seed the demo data from a second terminal:
 
 ```powershell
-cd C:\Users\Home\Desktop\SurfaceWatch
 docker compose exec backend python -m app.bootstrap
 ```
 
@@ -110,6 +115,8 @@ Open:
 
 - Frontend: `http://localhost:3000`
 - API docs: `http://localhost:8000/docs`
+
+For production, set `ENVIRONMENT=production`, `DEBUG=false`, and `CORS_ORIGINS` to the public frontend origin. Set `NEXT_PUBLIC_API_URL` to the API URL reachable by the user's browser and rebuild the frontend when that URL changes.
 
 Stop Docker services with:
 
@@ -122,24 +129,21 @@ docker compose down
 Run backend tests:
 
 ```powershell
-cd C:\Users\Home\Desktop\SurfaceWatch\backend
+cd backend
 .\.venv\Scripts\Activate.ps1
 pytest
 ```
 
-Build the frontend:
+Test and build the frontend from the project root:
 
 ```powershell
-cd C:\Users\Home\Desktop\SurfaceWatch\frontend
+cd frontend
+npm test -- --run
+npm run lint
 npm run build
 ```
 
-Stop any local dev servers using ports `3000` or `8000`:
-
-```powershell
-$ports = Get-NetTCPConnection -LocalPort 3000,8000 -State Listen -ErrorAction SilentlyContinue
-$ports | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
-```
+Stop local dev servers with Ctrl+C in their own terminals.
 
 ## CLI
 

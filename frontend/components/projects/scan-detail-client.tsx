@@ -16,8 +16,12 @@ import {
   type ScanLog
 } from "@/lib/api";
 import {
+  checkStageCoverage,
+  coveragePercent,
   diagnosticEventCount,
+  formatCoveragePercent,
   groupDiagnosticRecords,
+  scanLimitationsTitle,
   summarizeCheckStages,
   summarizeDiagnosticSeverities,
   type CheckStageSummary,
@@ -133,15 +137,6 @@ function diagnosticCountTone(summary: DiagnosticSeveritySummary) {
   if (summary.warning) return "text-amber-200";
   if (summary.info) return "text-slate-200";
   return "text-slate-400";
-}
-
-function clampPercent(value: number) {
-  return Math.max(0, Math.min(100, value));
-}
-
-function percentOrFallback(value: number | undefined, numerator: number, denominator: number) {
-  if (Number.isFinite(value)) return clampPercent(value as number);
-  return denominator ? clampPercent((numerator / denominator) * 100) : 0;
 }
 
 function sourceHealthRows(metadata: Scan["discovery_metadata"]): DiscoverySourceHealth[] {
@@ -295,26 +290,30 @@ function MetricCard({ label, value, detail, tone = "info" }: { label: string; va
   );
 }
 
-function CoverageBar({ label, percent, summary, detail, tone = "bg-cyan-300" }: { label: string; percent: number; summary: string; detail: string; tone?: string }) {
+function CoverageBar({ label, percent, summary, detail, tone = "bg-cyan-300" }: { label: string; percent: number | null; summary: string; detail: string; tone?: string }) {
+  const percentText = formatCoveragePercent(percent);
   return (
     <section className="rounded-md border border-white/10 bg-surface-950 p-4">
       <div className="flex items-end justify-between gap-3">
         <div>
           <p className="text-sm text-slate-400">{label}</p>
-          <p className="mt-2 text-2xl font-semibold text-white">{percent.toFixed(1)}%</p>
+          <p className="mt-2 text-2xl font-semibold text-white">{percentText}</p>
         </div>
         <p className="text-right text-sm text-slate-300">{summary}</p>
       </div>
-      <div
-        aria-label={`${label}: ${percent.toFixed(1)}%`}
-        aria-valuemax={100}
-        aria-valuemin={0}
-        aria-valuenow={Number(percent.toFixed(1))}
-        className="mt-3 h-2 overflow-hidden rounded-full bg-black/30"
-        role="progressbar"
-      >
-        <div className={`h-full rounded-full transition-[width] ${tone}`} style={{ width: `${percent}%` }} />
-      </div>
+      {percent !== null ? (
+        <div
+          aria-label={label}
+          aria-valuemax={100}
+          aria-valuemin={0}
+          aria-valuenow={percent}
+          aria-valuetext={percentText}
+          className="mt-3 h-2 overflow-hidden rounded-full bg-black/30"
+          role="progressbar"
+        >
+          <div className={`h-full rounded-full transition-[width] ${tone}`} style={{ width: `${percent}%` }} />
+        </div>
+      ) : null}
       <p className="mt-3 text-xs leading-5 text-slate-400">{detail}</p>
     </section>
   );
@@ -546,6 +545,7 @@ function TargetEvidence({ result }: { result: ScanAssetResult }) {
 type LimitationTargetGroup = { label: string; targets: ScanAssetResult[]; explanation: string };
 
 function ScanLimitations({
+  status,
   reason,
   discoveryDegraded,
   discoveryCompleted,
@@ -556,6 +556,7 @@ function ScanLimitations({
   checksSkipped,
   groups
 }: {
+  status: string;
   reason: string | null | undefined;
   discoveryDegraded: boolean;
   discoveryCompleted: number;
@@ -572,9 +573,9 @@ function ScanLimitations({
     <section aria-labelledby="scan-limitations-title" className="rounded-md border border-amber-300/30 bg-amber-400/10 p-4 text-sm text-amber-50" role="status">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 id="scan-limitations-title" className="font-semibold">{discoveryDegraded ? "Discovery coverage is degraded" : "Scan completed with recorded limitations"}</h2>
+          <h2 id="scan-limitations-title" className="font-semibold">{scanLimitationsTitle(status, discoveryDegraded)}</h2>
           <p className="mt-1 max-w-5xl leading-6 text-amber-100/85">
-            {targetsAssessed} of {targetsResolved} resolved targets were assessed. Completed evidence remains usable, while the outcomes below identify exactly where confidence is reduced.
+            {targetsResolved ? `${targetsAssessed} of ${targetsResolved} resolved targets were assessed.` : "No resolved-target assessments were recorded."}
           </p>
         </div>
         <Badge tone="medium">review required</Badge>
@@ -632,24 +633,29 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
   const [visibleEvidenceCount, setVisibleEvidenceCount] = useState(12);
   const [visibleFindingCount, setVisibleFindingCount] = useState(25);
 
-  const scanRef = useRef<Scan | null>(null);
-
-  useEffect(() => {
-    scanRef.current = scan;
-  }, [scan]);
+  const refreshGeneration = useRef(0);
+  const [requestedGeneration, setRequestedGeneration] = useState(0);
 
   useEffect(() => {
     let active = true;
+    let inFlight = false;
+    let status: string | undefined;
+    const isCurrent = () => active && refreshGeneration.current === requestedGeneration;
+
     async function load() {
+      if (inFlight || !isCurrent()) return;
+      inFlight = true;
       try {
         const scanData = await apiFetch<Scan>(`/scans/${scanId}`);
+        if (!isCurrent()) return;
         const [logData, assetData, resultData, changeData] = await Promise.all([
           apiFetch<ScanLog[]>(`/scans/${scanId}/logs`),
           apiFetch<Asset[]>(`/projects/${scanData.project_id}/assets`),
           apiFetch<ScanAssetResult[]>(`/scans/${scanId}/results`),
           apiFetch<Change[]>(`/scans/${scanId}/changes`)
         ]);
-        if (active) {
+        if (isCurrent()) {
+          status = scanData.status;
           setScan(scanData);
           setAssets(assetData);
           setResults(resultData);
@@ -658,11 +664,12 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
           setError(null);
         }
       } catch (err) {
-        if (active) {
+        if (isCurrent()) {
           setError(err instanceof Error ? err.message : "Could not load scan results.");
         }
       } finally {
-        if (active) {
+        inFlight = false;
+        if (isCurrent()) {
           setLoading(false);
         }
       }
@@ -671,17 +678,14 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
     load();
 
     const intervalId = setInterval(() => {
-      const currentScan = scanRef.current;
-      const isRunning = currentScan ? isActiveScan(currentScan.status) : true;
-      if (!isRunning) return;
-      load();
+      if (!status || isActiveScan(status)) load();
     }, 3000);
 
     return () => {
       active = false;
       clearInterval(intervalId);
     };
-  }, [scanId]);
+  }, [scanId, requestedGeneration]);
 
   useEffect(() => {
     if (!scan || !isActiveScan(scan.status)) return;
@@ -737,7 +741,9 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
     setCancelling(true);
     try {
       const cancelledScan = await apiFetch<Scan>(`/scans/${scanId}/cancel`, { method: "POST" });
+      refreshGeneration.current += 1;
       setScan(cancelledScan);
+      setRequestedGeneration(refreshGeneration.current);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not cancel scan.");
     } finally {
@@ -766,11 +772,16 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
   const checksCompleted = scan.checks_completed ?? 0;
   const checksFailed = scan.checks_failed ?? 0;
   const checksSkipped = scan.checks_skipped ?? 0;
-  const candidateOutcomePercent = percentOrFallback(undefined, candidateOutcomes, assetsDiscovered);
-  const resolutionPercent = percentOrFallback(scan.resolution_percent, targetsResolved, assetsDiscovered);
-  const assessmentPercent = percentOrFallback(scan.assessment_percent, targetsAssessed, targetsResolved);
-  const checkOutcomes = checksCompleted + checksFailed + checksSkipped;
-  const checkExecutionPercent = percentOrFallback(scan.coverage_percent, checksCompleted, checkOutcomes);
+  const candidateOutcomePercent = coveragePercent(candidateOutcomes, assetsDiscovered);
+  const resolutionPercent = coveragePercent(targetsResolved, assetsDiscovered);
+  const assessmentPercent = coveragePercent(targetsAssessed, targetsResolved);
+  const stages = checkStageCoverage(scan.scan_profile, assetsDiscovered, checksCompleted, checksSkipped, checksFailed);
+  const stageOutcomeDifference = stages.planned - stages.recorded;
+  const stageOutcomeDetails = [`${checksSkipped} skipped`, `${checksFailed} incomplete`];
+  if (stages.planned > 0 && stageOutcomeDifference !== 0) {
+    const difference = Math.abs(stageOutcomeDifference);
+    stageOutcomeDetails.push(`${difference} ${stageOutcomeDifference > 0 ? "fewer" : "more"} recorded than planned`);
+  }
   const riskLevel = scanRiskLevel(scan.risk_score);
   const findingObservations = results.flatMap((result) =>
     result.finding_observations.map((observation, index) => ({ result, observation, index }))
@@ -790,7 +801,10 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
   const outcomeReason = scan.partial_reason ?? scan.error_message;
   const discoveryDegraded = discoverySources.some((source) => ["failed", "error", "timeout"].includes(source.status.toLowerCase()))
     || Boolean(outcomeReason?.toLowerCase().includes("discovery"));
-  const hasRecordedFailures = assetsFailed > 0 || checksFailed > 0;
+  const hasLimitations = !activeScan && (
+    Boolean(outcomeReason) || discoveryDegraded || assetsFailed > 0 || checksFailed > 0
+    || ["partial", "failed", "cancelled"].includes(scan.status)
+  );
   const blockedTargets = results.filter((result) => result.scan_status.toLowerCase() === "blocked");
   const partialTargets = results.filter((result) => result.scan_status.toLowerCase() === "partial");
   const failedTargets = results.filter((result) => ["failed", "error", "timed_out", "not_scanned"].includes(result.scan_status.toLowerCase()));
@@ -853,8 +867,9 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
       </div>
 
       {error ? <p className="rounded-md border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-100">{error}</p> : null}
-      {(outcomeReason || (!activeScan && hasRecordedFailures)) ? (
+      {hasLimitations ? (
         <ScanLimitations
+          status={scan.status}
           reason={outcomeReason}
           discoveryDegraded={discoveryDegraded}
           discoveryCompleted={completedDiscoverySources}
@@ -873,39 +888,41 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
             <h2 className="text-lg font-semibold text-white">Scan execution coverage</h2>
             <p className="mt-1 text-sm text-slate-400">Separate discovery resolution, network assessment, and check outcomes.</p>
           </div>
-          <Badge tone={outcomeReason ? "medium" : "low"}>{discoveryDegraded ? "degraded discovery" : outcomeReason ? "limited" : "recorded"}</Badge>
+          <Badge tone={hasLimitations || activeScan ? "medium" : "low"}>
+            {activeScan ? "in progress" : discoveryDegraded ? "degraded discovery" : hasLimitations ? "limited" : "recorded"}
+          </Badge>
         </div>
         <div className="mt-4 grid gap-4 lg:grid-cols-3">
           <CoverageBar
             label="Candidate resolution"
             percent={resolutionPercent}
-            summary={`${targetsResolved} resolved / ${assetsDiscovered} collected`}
+            summary={assetsDiscovered ? `${targetsResolved} resolved / ${assetsDiscovered} collected` : "No candidates recorded"}
             detail={`${targetsUnresolved} candidate${targetsUnresolved === 1 ? "" : "s"} did not resolve and did not receive network checks.`}
             tone="bg-cyan-300"
           />
           <CoverageBar
             label="Resolved-target assessment"
             percent={assessmentPercent}
-            summary={`${targetsAssessed} assessed / ${targetsResolved} resolved`}
-            detail="Measures whether resolvable targets reached network assessment; it does not claim discovery-provider completeness."
+            summary={targetsResolved ? `${targetsAssessed} assessed / ${targetsResolved} resolved` : "No resolved targets recorded"}
+            detail="Network assessment of the candidates that resolved during this scan."
             tone="bg-emerald-300"
           />
           <CoverageBar
-            label="Check execution"
-            percent={checkExecutionPercent}
-            summary={`${checksCompleted} completed / ${checkOutcomes} outcomes`}
-            detail={`${checksSkipped} skipped and ${checksFailed} incomplete stage${checksFailed === 1 ? "" : "s"} remain explicit.`}
+            label="Check-stage completion"
+            percent={stages.percent}
+            summary={stages.planned ? `${checksCompleted} completed / ${stages.planned} planned` : "No planned stages recorded"}
+            detail={stageOutcomeDetails.join(" · ")}
             tone={checksFailed ? "bg-amber-300" : "bg-violet-300"}
           />
         </div>
-        <p className="mt-4 text-xs text-slate-500">Candidate outcomes recorded: {candidateOutcomes}/{assetsDiscovered} ({candidateOutcomePercent.toFixed(1)}%). This compatibility counter includes resolved and unresolved candidate outcomes.</p>
+        <p className="mt-4 text-xs text-slate-500">Candidate outcomes recorded: {candidateOutcomes}/{assetsDiscovered}{candidateOutcomePercent === null ? "" : ` (${formatCoveragePercent(candidateOutcomePercent)})`}.</p>
       </Card>
 
       <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard label="Candidate hostnames" value={assetsDiscovered} detail="collected" />
-        <MetricCard label="Targets resolved" value={targetsResolved} detail={`${resolutionPercent.toFixed(1)}% of candidates`} tone={targetsResolved ? "low" : "medium"} />
+        <MetricCard label="Targets resolved" value={targetsResolved} detail={resolutionPercent === null ? "coverage unavailable" : `${formatCoveragePercent(resolutionPercent)} of candidates`} tone={targetsResolved ? "low" : "medium"} />
         <MetricCard label="Targets unresolved" value={targetsUnresolved} detail="not network-scanned" tone={targetsUnresolved ? "medium" : "low"} />
-        <MetricCard label="Targets assessed" value={targetsAssessed} detail={`${assessmentPercent.toFixed(1)}% of resolved`} tone={targetsAssessed < targetsResolved ? "medium" : "low"} />
+        <MetricCard label="Targets assessed" value={targetsAssessed} detail={assessmentPercent === null ? "coverage unavailable" : `${formatCoveragePercent(assessmentPercent)} of resolved`} tone={targetsAssessed < targetsResolved ? "medium" : "low"} />
         <MetricCard label="Candidate outcomes recorded" value={candidateOutcomes} detail="processed" tone={candidateOutcomes < assetsDiscovered ? "medium" : "low"} />
         <MetricCard
           label="Resolved targets not assessed"
@@ -914,7 +931,7 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
           tone={targetsAssessed < targetsResolved ? "medium" : "low"}
         />
         <MetricCard label="Known project assets" value={assets.length} detail="current inventory" />
-        <MetricCard label="Checks executed" value={checksCompleted} detail="completed outcomes" tone="low" />
+        <MetricCard label="Check stages completed" value={checksCompleted} detail="completed outcomes" tone="low" />
         <MetricCard label="Checks skipped" value={checksSkipped} detail="not executed" tone={checksSkipped ? "medium" : "low"} />
         <MetricCard label="Check stages incomplete" value={checksFailed} detail="failed or limited" tone={checksFailed ? "high" : "low"} />
         <MetricCard label="Finding observations" value={findingObservations.length} detail="this scan" tone={findingObservations.length ? "medium" : "low"} />
@@ -925,7 +942,7 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-white">Discovery provider health</h2>
-            <p className="mt-1 text-sm text-slate-400">Provider result counts, response times, retry attempts, and failure details. Counts overlap across providers and do not sum to unique targets.</p>
+            <p className="mt-1 text-sm text-slate-400">Completion applies to the configured sources. Multiple sources can report the same hostname.</p>
           </div>
           <Badge tone={discoverySources.length && completedDiscoverySources < discoverySources.length ? "medium" : hasMetadata(scan.discovery_metadata) ? "low" : "medium"}>
             {discoverySources.length ? `${completedDiscoverySources}/${discoverySources.length} completed` : hasMetadata(scan.discovery_metadata) ? "summary recorded" : "not recorded"}

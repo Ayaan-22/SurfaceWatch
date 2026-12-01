@@ -1,0 +1,11 @@
+.git
+.env*
+**/.env*
+**/*.env
+node_modules
+.next
+out
+coverage
+.eslintcache
+*.tsbuildinfo
+*.log

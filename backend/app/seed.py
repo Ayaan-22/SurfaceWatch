@@ -5,11 +5,11 @@ from sqlalchemy.orm import Session
 
 from app.models import Asset, Change, Finding, Port, Project, Scan, SecurityHeader, SslResult, Technology, User
 from app.models.mixins import utc_now
-from app.services.security import hash_password
+from app.services.security import DEMO_ACCOUNT_EMAIL, hash_password
 
 
 def seed_demo_data(db: Session) -> None:
-    existing = db.scalar(select(User).where(User.email == "demo@surfacewatch.dev"))
+    existing = db.scalar(select(User).where(User.email == DEMO_ACCOUNT_EMAIL))
     if existing:
         project = db.scalar(select(Project).where(Project.owner_id == existing.id))
         if project:
@@ -21,7 +21,7 @@ def seed_demo_data(db: Session) -> None:
 
     now = utc_now()
     user = User(
-        email="demo@surfacewatch.dev",
+        email=DEMO_ACCOUNT_EMAIL,
         full_name="SurfaceWatch Demo",
         hashed_password=hash_password("SurfaceWatchDemo123!"),
         role="admin",
@@ -32,7 +32,7 @@ def seed_demo_data(db: Session) -> None:
         main_domain="northstar-demo.test",
         description="Seed project with safe, fictional exposure data for dashboard demos.",
         authorization_confirmed=True,
-        authorization_contact="demo@surfacewatch.dev",
+        authorization_contact=DEMO_ACCOUNT_EMAIL,
         authorization_expires_at=now + timedelta(days=365),
         max_scan_profile="aggressive",
         scan_frequency="weekly",

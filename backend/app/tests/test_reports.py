@@ -1,6 +1,7 @@
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -17,7 +18,7 @@ from app.models.mixins import utc_now
 from app.reports.builder import _group_findings_for_pdf
 
 
-FUTURE_AUTH_EXPIRY = "2027-07-03T23:59:59Z"
+FUTURE_AUTH_EXPIRY = (utc_now() + timedelta(days=30)).isoformat()
 
 
 @contextmanager
@@ -126,7 +127,7 @@ def test_excel_report_is_persisted_and_limited_to_selected_scan(tmp_path, monkey
     monkeypatch.setattr("app.reports.builder.REPORT_DIR", Path(tmp_path))
     with _client() as (client, session_factory):
         headers = _auth_headers(client)
-        project_id = _project_id(client, headers)
+        project_id = _project_id(client, headers, company_name="\x07=Report Org")
 
         db = session_factory()
         try:
@@ -185,7 +186,7 @@ def test_excel_report_is_persisted_and_limited_to_selected_scan(tmp_path, monkey
                 scan_id=selected_scan.id,
                 asset=selected_asset,
                 title="Selected scan finding",
-                description="A finding from the selected scan.",
+                description="A finding from the\x0b selected scan.\ufffe",
                 severity="high",
                 category="Exposure",
                 evidence={"endpoint": "https://selected.example.org/admin"},
@@ -225,6 +226,8 @@ def test_excel_report_is_persisted_and_limited_to_selected_scan(tmp_path, monkey
         assert body["scan_date"] is not None
 
         workbook = load_workbook(body["file_path"])
+        assert workbook["Summary"]["B1"].value == "'=Report Org"
+        assert workbook["Summary"]["B1"].data_type == "s"
         assert workbook["Summary"]["B3"].value == selected_scan_id
         assert workbook["Summary"]["B4"].value == "safe"
         summary_metrics = {
@@ -305,15 +308,15 @@ def test_historical_report_uses_immutable_manifest_after_canonical_rows_move(tmp
                 started_at=now - timedelta(hours=2),
                 finished_at=now - timedelta(hours=1, minutes=55),
                 heartbeat_at=now - timedelta(hours=1, minutes=56),
-                assets_discovered=1,
-                assets_scanned=1,
-                targets_resolved=1,
-                targets_unresolved=0,
-                targets_assessed=1,
+                assets_discovered=99,
+                assets_scanned=99,
+                targets_resolved=90,
+                targets_unresolved=9,
+                targets_assessed=89,
                 checks_completed=5,
                 checks_skipped=0,
                 checks_failed=0,
-                findings_created=1,
+                findings_created=99,
                 coverage_percent=100,
                 resolution_percent=100,
                 assessment_percent=100,
@@ -438,6 +441,7 @@ def test_historical_report_uses_immutable_manifest_after_canonical_rows_move(tmp
                         "url": "https://api.example.org/.env",
                         "path": "/.env",
                         "status_code": 404,
+                        "wire_requests": 2,
                         "content_type": "text/html",
                         "content_length": 128,
                         "tls_verified": True,
@@ -470,7 +474,21 @@ def test_historical_report_uses_immutable_manifest_after_canonical_rows_move(tmp
                         "error_type": "network_timeout",
                         "attempts": 2,
                         "error": "The read operation timed out",
-                    }
+                    },
+                    {
+                        "stage": "http_endpoint",
+                        "kind": "tls_validation",
+                        "severity": "warning",
+                        "target": "https://api.example.org/health via 93.184.216.34",
+                        "error": "Hostname mismatch",
+                    },
+                    {
+                        "stage": "tls_observation",
+                        "kind": "tls_validation",
+                        "severity": "warning",
+                        "target": "api.example.org:443 via 93.184.216.34",
+                        "error": "Hostname mismatch",
+                    },
                 ],
             )
             db.add_all([canonical_asset, canonical_finding, manifest])
@@ -487,6 +505,19 @@ def test_historical_report_uses_immutable_manifest_after_canonical_rows_move(tmp
 
         assert response.status_code == 201
         workbook = load_workbook(response.json()["file_path"])
+        summary_metrics = dict(workbook["Summary"].values)
+        assert summary_metrics["Candidate Hostnames Collected"] == 1
+        assert summary_metrics["Candidate Outcomes Recorded"] == 1
+        assert summary_metrics["Targets Resolved"] == 1
+        assert summary_metrics["Targets Unresolved"] == 0
+        assert summary_metrics["Targets Assessed"] == 1
+        assert summary_metrics["Checks Completed"] == 1
+        assert summary_metrics["Check Execution Percent"] == 25
+        assert summary_metrics["Check Stages Planned"] == 4
+        assert summary_metrics["Scan Risk Score"] > 80
+        assert workbook["Scan Metadata"]["P2"].value == 1
+        with session_factory() as db:
+            assert db.get(Scan, historical_id).assets_discovered == 99
         assert [row[0] for row in workbook["Assets"].iter_rows(min_row=2, values_only=True)] == ["api.example.org"]
         assert [row[2] for row in workbook["Findings"].iter_rows(min_row=2, values_only=True)] == [
             "Historical critical exposure"
@@ -520,6 +551,8 @@ def test_historical_report_uses_immutable_manifest_after_canonical_rows_move(tmp
         ]
         assert workbook["Exposure Checks"]["F2"].value == "/.env"
         assert workbook["Exposure Checks"]["Q2"].value == "93.184.216.34"
+        assert workbook["Exposure Checks"]["R1"].value == "Wire Request Attempts"
+        assert workbook["Exposure Checks"]["R2"].value == 2
 
         assert [cell.value for cell in workbook["SSL TLS"][1][16:21]] == [
             "Fingerprint SHA256",
@@ -549,8 +582,11 @@ def test_historical_report_uses_immutable_manifest_after_canonical_rows_move(tmp
             "Attempts",
             "Policy Event",
             "Message",
+            "Occurrences",
+            "Stages",
+            "Sample Targets",
         ]
-        assert [cell.value for cell in workbook["Diagnostics"][2]] == [
+        assert [cell.value for cell in workbook["Diagnostics"][2][:10]] == [
             "api.example.org",
             "http",
             "network_timeout",
@@ -561,6 +597,17 @@ def test_historical_report_uses_immutable_manifest_after_canonical_rows_move(tmp
             2,
             None,
             "The read operation timed out",
+        ]
+        diagnostics_sheet = workbook["Diagnostics"]
+        assert diagnostics_sheet.max_row == 3
+        assert diagnostics_sheet["K2"].value == 1
+        assert json.loads(diagnostics_sheet["L2"].value) == ["http"]
+        assert json.loads(diagnostics_sheet["M2"].value) == ["https://api.example.org"]
+        assert diagnostics_sheet["K3"].value == 2
+        assert json.loads(diagnostics_sheet["L3"].value) == ["http_endpoint", "tls_observation"]
+        assert json.loads(diagnostics_sheet["M3"].value) == [
+            "https://api.example.org/health via 93.184.216.34",
+            "api.example.org:443 via 93.184.216.34",
         ]
 
         discovery_rows = list(workbook["Discovery Sources"].iter_rows(min_row=2, values_only=True))

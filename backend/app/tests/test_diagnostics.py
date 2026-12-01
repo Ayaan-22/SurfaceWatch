@@ -223,3 +223,53 @@ def test_aggregate_diagnostics_groups_repeated_path_transport_failures() -> None
     assert aggregated[0]["occurrences"] == 3
     assert aggregated[0]["target"] == "example.org:443 via 93.184.216.34"
     assert len(aggregated[0]["sample_targets"]) == 3
+
+
+def test_aggregate_diagnostics_keeps_unstructured_history_as_readable_observations() -> None:
+    aggregated = aggregate_diagnostics(["Saved provider note", "Saved provider note", None, [7, "legacy"]])
+
+    assert [item["kind"] for item in aggregated] == ["observation"] * 3
+    assert [item["severity"] for item in aggregated] == ["info"] * 3
+    assert aggregated[0]["error"] == "Saved provider note"
+    assert aggregated[0]["occurrences"] == 2
+    assert "None" in aggregated[1]["error"]
+    assert "legacy" in aggregated[2]["error"]
+    assert aggregate_diagnostics(aggregated) == aggregated
+
+
+def test_aggregate_diagnostics_handles_malformed_historical_group_metadata() -> None:
+    base = {
+        "stage": "tls_observation",
+        "kind": "tls_validation",
+        "error": "Hostname mismatch",
+        "target": "example.org:443",
+        "error_type": {"legacy": "hostname_mismatch"},
+    }
+
+    aggregated = aggregate_diagnostics([
+        {**base, "stages": None, "sample_targets": {"unexpected": True}},
+        {**base, "stages": "http_endpoint", "sample_targets": ["https://example.org", None, 7]},
+    ])
+
+    assert len(aggregated) == 1
+    assert aggregated[0]["error_type"] == "hostname_mismatch"
+    assert aggregated[0]["occurrences"] == 2
+    assert aggregated[0]["stages"] == ["http_endpoint", "tls_observation"]
+    assert aggregated[0]["sample_targets"] == ["example.org:443", "https://example.org"]
+    assert aggregate_diagnostics(aggregated) == aggregated
+
+
+def test_aggregate_diagnostics_keeps_malformed_authorities_distinct() -> None:
+    diagnostics = [
+        {"stage": "http_endpoint", "kind": "tls_validation", "error": "Hostname mismatch", "target": target}
+        for target in ("https://[::1", "https://example.org:bad", "https://example.org")
+    ]
+
+    aggregated = aggregate_diagnostics(diagnostics)
+
+    assert [item["target"] for item in aggregated] == [
+        "https://[::1",
+        "https://example.org:bad",
+        "example.org:443",
+    ]
+    assert aggregate_diagnostics(aggregated) == aggregated

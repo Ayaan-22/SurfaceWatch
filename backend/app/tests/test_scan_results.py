@@ -348,6 +348,13 @@ def test_root_definitive_unresolved_survives_get_summary_repair(monkeypatch) -> 
             assert body["checks_completed"] == 1
             assert body["checks_skipped"] == 3
 
+        results = client.get(f"/api/v1/scans/{scan_id}/results", headers=headers)
+        assert results.status_code == 200
+        assert results.json()[0]["scan_status"] == "unresolved"
+        with session_factory() as db:
+            stored = db.scalar(select(ScanAssetResult).where(ScanAssetResult.scan_id == scan_id))
+            assert stored.scan_status == "failed"
+
 
 def test_scan_results_normalize_historical_duplicate_diagnostics_on_read() -> None:
     with _client() as (client, session_factory):

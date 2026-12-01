@@ -1,4 +1,5 @@
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -94,65 +95,75 @@ def _stage_units(check_name: str, check: dict) -> int:
         return 1
 
 
+def manifest_outcome(row: ScanAssetResult) -> str:
+    return "unresolved" if manifest_is_definitively_unresolved(row) else row.scan_status
+
+
+def planned_stage_count(candidate_count: int, scan_profile: str) -> int:
+    return candidate_count * (5 if scan_profile == "aggressive" else 4)
+
+
+def summarize_manifests(rows: list[ScanAssetResult], scan_profile: str) -> dict[str, int]:
+    """Calculate a scan's summary without changing persisted records."""
+    severities: list[str] = []
+    findings_count = checks_completed = checks_failed = checks_skipped = 0
+    outcomes = [manifest_outcome(row) for row in rows]
+    for row in rows:
+        for observation in row.finding_observations or []:
+            if not isinstance(observation, dict):
+                continue
+            findings_count += 1
+            severity = observation.get("severity")
+            if isinstance(severity, str):
+                severities.append(severity)
+        for check_name, check in (row.checks or {}).items():
+            if isinstance(check, str):
+                check = {"status": check}
+            if not isinstance(check, dict):
+                continue
+            units = _stage_units(check_name, check)
+            if check.get("status") == "completed":
+                checks_completed += units
+            elif check.get("status") in {"skipped", "not_run"}:
+                checks_skipped += units
+            elif check.get("status") in {"failed", "error", "limited", "partial"}:
+                checks_failed += units
+
+    resolved = sum(bool(row.ip_addresses) for row in rows)
+    assessed = sum(outcome in {"completed", "partial"} for outcome in outcomes)
+    planned = planned_stage_count(len(rows), scan_profile)
+    return {
+        "assets_discovered": len(rows),
+        "assets_scanned": sum(outcome in _PROCESSED_ASSET_STATUSES for outcome in outcomes),
+        "targets_resolved": resolved,
+        "targets_unresolved": outcomes.count("unresolved"),
+        "targets_assessed": assessed,
+        "assets_failed": sum(outcome in _FAILED_ASSET_STATUSES for outcome in outcomes),
+        "checks_completed": checks_completed,
+        "checks_failed": checks_failed,
+        "checks_skipped": checks_skipped,
+        "coverage_percent": _percent(checks_completed, planned),
+        "resolution_percent": _percent(resolved, len(rows)),
+        "assessment_percent": _percent(assessed, resolved),
+        "findings_created": findings_count,
+        "risk_score": calculate_risk_score(severities)[0],
+    }
+
+
+def _percent(numerator: int, denominator: int) -> int:
+    return min(100, round(numerator * 100 / denominator)) if denominator else 0
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
 def sync_scan_summary(db: Session, scan: Scan) -> None:
     """Recompute one scan from immutable manifests, with a legacy fallback."""
     result_rows = list(db.scalars(select(ScanAssetResult).where(ScanAssetResult.scan_id == scan.id)))
     if result_rows:
-        severities: list[str] = []
-        findings_count = 0
-        checks_completed = 0
-        checks_failed = 0
-        checks_skipped = 0
-        unresolved_rows = {row.id for row in result_rows if manifest_is_definitively_unresolved(row)}
-
-        for row in result_rows:
-            for observation in row.finding_observations or []:
-                if isinstance(observation, dict):
-                    severity = observation.get("severity")
-                    if isinstance(severity, str):
-                        severities.append(severity)
-                findings_count += 1
-            for check_name, raw_check in (row.checks or {}).items():
-                if isinstance(raw_check, str):
-                    check = {"status": raw_check}
-                elif isinstance(raw_check, dict):
-                    check = raw_check
-                else:
-                    continue
-                units = _stage_units(check_name, check)
-                if check.get("status") == "completed":
-                    checks_completed += units
-                elif check.get("status") in {"skipped", "not_run"}:
-                    checks_skipped += units
-                elif check.get("status") in {"failed", "error", "limited", "partial"}:
-                    checks_failed += units
-
-        expected_checks = 5 if scan.scan_profile == "aggressive" else 4
-        scan.assets_discovered = len(result_rows)
-        scan.assets_scanned = sum(row.scan_status in _PROCESSED_ASSET_STATUSES for row in result_rows)
-        scan.targets_resolved = sum(bool(row.ip_addresses) for row in result_rows)
-        scan.targets_unresolved = len(unresolved_rows)
-        scan.targets_assessed = sum(row.scan_status in {"completed", "partial"} for row in result_rows)
-        scan.assets_failed = sum(
-            row.scan_status in _FAILED_ASSET_STATUSES and row.id not in unresolved_rows for row in result_rows
-        )
-        scan.findings_created = findings_count
-        scan.checks_completed = checks_completed
-        scan.checks_failed = checks_failed
-        scan.checks_skipped = checks_skipped
-        planned_checks = scan.assets_discovered * expected_checks
-        scan.coverage_percent = min(100, round((checks_completed / planned_checks) * 100)) if planned_checks else 0
-        scan.resolution_percent = (
-            min(100, round((scan.targets_resolved / scan.assets_discovered) * 100))
-            if scan.assets_discovered
-            else 0
-        )
-        scan.assessment_percent = (
-            min(100, round((scan.targets_assessed / scan.targets_resolved) * 100))
-            if scan.targets_resolved
-            else 0
-        )
-        scan.risk_score = calculate_risk_score(severities)[0]
+        for field, value in summarize_manifests(result_rows, scan.scan_profile).items():
+            setattr(scan, field, value)
     else:
         # Scans older than immutable manifests can only be repaired from the
         # legacy scan-owned rows. Do not invent resolution/check counters.
@@ -166,7 +177,10 @@ def sync_scan_summary(db: Session, scan: Scan) -> None:
     project = db.get(Project, scan.project_id)
     if project is not None and scan.status in {"completed", "partial", "cancelled"}:
         sync_project_risk(db, project)
-        project.last_scan_at = scan.finished_at or project.last_scan_at
+        if scan.finished_at and (
+            project.last_scan_at is None or _aware(scan.finished_at) > _aware(project.last_scan_at)
+        ):
+            project.last_scan_at = scan.finished_at
 
 
 def repair_stale_scan_summary(db: Session, scan: Scan) -> bool:

@@ -8,7 +8,7 @@ from sqlalchemy.pool import StaticPool
 from app import models  # noqa: F401
 from app.config import get_settings
 from app.database import Base
-from app.models import Asset, Finding, Notification, Project, Scan, ScanAssetResult, SslResult, User
+from app.models import Asset, Change, Finding, Notification, Project, Scan, ScanAssetResult, SslResult, User
 from app.models.mixins import utc_now
 from app.scanner import orchestrator
 from app.scanner.http_probe import HttpProbeResult
@@ -1216,6 +1216,67 @@ def test_fatal_orchestrator_error_terminalizes_unfinished_manifests(monkeypatch)
         assert manifest.scan_status == "not_scanned"
         assert manifest.checks["scan"]["status"] == "failed"
         assert manifest.errors[0]["stage"] == "scan"
+    finally:
+        db.close()
+
+
+def test_scan_deadline_records_all_unfinished_stage_outcomes(monkeypatch) -> None:
+    from app.services.scan_repair import repair_stale_scan_summary
+
+    db = _session()
+    try:
+        project, scan = _project_and_scan(db)
+        _patch_scan(monkeypatch, project.main_domain, _network_result(project.main_domain))
+
+        def expire(*args, **kwargs):
+            raise orchestrator._ScanCancelled("Scan exceeded its test deadline.")
+
+        monkeypatch.setattr(orchestrator, "_check_scan_health", expire)
+        orchestrator.run_project_scan(scan.id, db)
+
+        db.refresh(scan)
+        manifest = db.scalar(select(ScanAssetResult).where(ScanAssetResult.scan_id == scan.id))
+        assert scan.status == "partial"
+        assert scan.assets_scanned == scan.assets_failed == 1
+        assert scan.checks_completed == scan.checks_failed == 0
+        assert scan.checks_skipped == 4
+        assert manifest.scan_status == "not_scanned"
+        assert set(manifest.checks) == {"dns", "ports", "http", "tls"}
+        assert all(check["status"] == "skipped" for check in manifest.checks.values())
+        assert repair_stale_scan_summary(db, scan) is False
+    finally:
+        db.close()
+
+
+def test_inconclusive_rescan_preserves_known_active_asset(monkeypatch) -> None:
+    db = _session()
+    try:
+        project, scan = _project_and_scan(db)
+        previous = utc_now() - timedelta(days=1)
+        asset = Asset(
+            project_id=project.id,
+            hostname=project.main_domain,
+            status="active",
+            first_seen_at=previous,
+            last_seen_at=previous,
+        )
+        db.add(asset)
+        db.commit()
+        _patch_scan(monkeypatch, project.main_domain, _network_result(project.main_domain))
+
+        def assessment_error(*args, **kwargs):
+            raise orchestrator._DnsAssessmentIncomplete("DNS result was inconclusive.")
+
+        monkeypatch.setattr(orchestrator, "_scan_asset_network", assessment_error)
+        orchestrator.run_project_scan(scan.id, db)
+
+        db.refresh(scan)
+        db.refresh(asset)
+        assert scan.status == "partial"
+        assert asset.status == "active"
+        assert db.scalar(select(func.count()).select_from(Change).where(
+            Change.scan_id == scan.id, Change.change_type == "subdomain_disappeared"
+        )) == 0
     finally:
         db.close()
 

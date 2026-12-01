@@ -39,7 +39,7 @@ def upgrade() -> None:
             SET authorization_contact = COALESCE(authorization_contact, :contact),
                 authorization_expires_at = COALESCE(authorization_expires_at, :expires_at),
                 max_scan_profile = COALESCE(max_scan_profile, 'safe')
-            WHERE authorization_confirmed = 1
+            WHERE authorization_confirmed IS TRUE
             """
         ).bindparams(contact="legacy-upgrade@surfacewatch.local", expires_at=legacy_expiry)
     )

@@ -7,7 +7,7 @@ from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse, UserR
 from app.schemas.common import MessageResponse
 from app.services.audit import record_audit
 from app.services.rate_limit import auth_rate_limiter
-from app.services.security import create_access_token, hash_password, verify_password
+from app.services.security import account_email_allowed, create_access_token, hash_password, verify_password
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -21,6 +21,8 @@ def _client_ip(request: Request) -> str:
 
 @router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterRequest, request: Request, db: DbSession) -> User:
+    if not account_email_allowed(payload.email):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Email is reserved for development.")
     ip_address = _client_ip(request)
     if not auth_rate_limiter.allow(f"register:{ip_address}:{payload.email.lower()}"):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many registration attempts. Try again later.")
@@ -49,7 +51,9 @@ def login(payload: LoginRequest, request: Request, db: DbSession) -> TokenRespon
     if not auth_rate_limiter.allow(f"login:{ip_address}:{payload.email.lower()}"):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many login attempts. Try again later.")
     user = db.scalar(select(User).where(User.email == payload.email.lower()))
-    if user is None or not verify_password(payload.password, user.hashed_password):
+    if user is None or not user.is_active or not account_email_allowed(user.email) or not verify_password(
+        payload.password, user.hashed_password
+    ):
         record_audit(db, "auth.login_failed", user.id if user else None, "user", user.id if user else None, ip_address, {"email": payload.email.lower()})
         db.commit()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
