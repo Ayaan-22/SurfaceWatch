@@ -1,8 +1,15 @@
+import type { Metadata } from "next";
 import { ArrowRight, FileText, Globe2, Radar, ShieldCheck } from "lucide-react";
 import { BrandMark, RadarVisual } from "@/components/auth/auth-layout";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ThemeControl } from "@/components/system/theme-control";
+
+const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://surface-watch-gamma.vercel.app").replace(/\/+$/, "");
+
+export const metadata: Metadata = {
+  alternates: { canonical: `${siteUrl}/` }
+};
 
 const features = [
   { title: "External asset inventory", text: "Track domains, subdomains, IPs, technologies, ports, and certificates over time.", icon: Globe2 },

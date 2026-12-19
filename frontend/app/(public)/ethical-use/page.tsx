@@ -1,6 +1,14 @@
+import type { Metadata } from "next";
 import { ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+
+export const metadata: Metadata = {
+  title: "Ethical Use Policy",
+  description: "Read SurfaceWatch's ethical use policy for authorized public asset monitoring, safe discovery, and responsible scan frequency.",
+  alternates: { canonical: "/ethical-use" },
+  openGraph: { title: "Ethical Use Policy | SurfaceWatch", url: "/ethical-use" }
+};
 
 export default function EthicalUsePage() {
   return (
