@@ -260,6 +260,13 @@ async function ensureApiAvailable() {
   }
 }
 
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (!isRetryableMethod((options.method ?? "GET").toUpperCase())) {
     // Wake a sleeping Free API before sending a write, so the write itself is
@@ -284,7 +291,7 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
     } catch {
       // Keep the status-based message when the response is not JSON.
     }
-    throw new Error(Array.isArray(message) ? message.map((item) => item.msg ?? String(item)).join(", ") : message);
+    throw new ApiError(Array.isArray(message) ? message.map((item) => item.msg ?? String(item)).join(", ") : message, response.status);
   }
 
   if (response.status === 204) {

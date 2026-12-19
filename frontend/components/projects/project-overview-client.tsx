@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Play, RefreshCw, ShieldAlert } from "lucide-react";
+import { Activity, CalendarClock, Globe2, Play, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
+import { riskMeterTone } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { notify } from "@/components/ui/toast";
 import { Card } from "@/components/ui/card";
 import { PageLoader } from "@/components/ui/page-loader";
 import Link from "next/link";
@@ -72,6 +74,7 @@ export function ProjectOverviewClient({ projectId }: { projectId: string }) {
         body: JSON.stringify({ scan_profile: scanProfile })
       });
       setScans((current) => [scan, ...current]);
+      notify("Scan queued successfully.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not start scan.");
     } finally {
@@ -98,16 +101,14 @@ export function ProjectOverviewClient({ projectId }: { projectId: string }) {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-5">
         <div>
-          <p className="text-sm text-slate-400">Project overview</p>
-          <h1 className="text-3xl font-semibold text-white">{project.company_name}</h1>
-          <p className="mt-2 text-slate-400">{project.main_domain}</p>
+          <div className="mb-3 inline-flex items-center gap-2 text-xs font-semibold text-cyan-200"><Globe2 size={16} /> Authorized project scope</div>
+          <h1 className="break-words text-3xl font-semibold text-white">{project.company_name}</h1>
+          <p className="mt-2 break-all text-slate-400">{project.main_domain}</p>
         </div>
         <div className="flex max-w-xl flex-col items-start gap-3 sm:items-end">
           <div className="flex flex-wrap justify-start gap-3 sm:justify-end">
-            <Button href={`/projects/${project.id}/assets`} variant="secondary">Assets</Button>
-            <Button href={`/projects/${project.id}/findings`} variant="secondary">Findings</Button>
             <button disabled={scanning !== null || !canRunSafe} onClick={() => startScan("safe")} className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-cyan-300 px-4 text-sm font-semibold text-slate-950 transition hover:bg-cyan-200 disabled:cursor-not-allowed disabled:opacity-60">
               {scanning === "safe" ? <RefreshCw className="animate-spin" size={17} /> : <Play size={17} />}
               {scanning === "safe" ? "Queueing..." : "Run safe scan"}
@@ -132,25 +133,27 @@ export function ProjectOverviewClient({ projectId }: { projectId: string }) {
         </div>
       </div>
       {error ? <p className="rounded-md border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-100">{error}</p> : null}
-      <div className="grid gap-5 md:grid-cols-4">
+      <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
-          <p className="text-sm text-slate-400">Risk score</p>
-          <p className="mt-3 text-3xl font-semibold text-white">{project.risk_score}</p>
+          <p className="flex items-center gap-2 text-sm text-slate-400"><Activity size={17} className="text-cyan-200" />Risk score</p>
+          <p className="mt-3 text-3xl font-semibold tabular-nums text-white">{project.risk_score}<span className="ml-1 text-sm font-normal text-slate-400">/100</span></p>
+          <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-surface-700"><div className={`h-full rounded-full ${riskMeterTone(project.risk_level)}`} style={{width: `${Math.min(100, Math.max(0, project.risk_score))}%`}} /></div>
         </Card>
         <Card>
-          <p className="text-sm text-slate-400">Risk level</p>
+          <p className="flex items-center gap-2 text-sm text-slate-400"><ShieldAlert size={17} className="text-amber-200" />Risk level</p>
           <div className="mt-4"><Badge tone={project.risk_level}>{project.risk_level}</Badge></div>
         </Card>
         <Card>
-          <p className="text-sm text-slate-400">Last scan</p>
+          <p className="flex items-center gap-2 text-sm text-slate-400"><CalendarClock size={17} className="text-cyan-200" />Last scan</p>
           <p className="mt-3 text-lg font-semibold text-white">{project.last_scan_at ? formatApiDateTime(project.last_scan_at) : "Not scanned"}</p>
         </Card>
         <Card>
-          <p className="text-sm text-slate-400">Latest status</p>
+          <p className="flex items-center gap-2 text-sm text-slate-400"><RefreshCw size={17} className="text-cyan-200" />Latest status</p>
           <p className="mt-3 text-lg font-semibold capitalize text-white">{latestScan?.status ?? "ready"}</p>
         </Card>
       </div>
       <Card>
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><h2 className="flex items-center gap-2 text-lg font-semibold text-white"><ShieldCheck size={19} className="text-emerald-200" />Scope and authorization</h2><Button href={scopeSettingsHref} variant="secondary">Manage scope</Button></div>
         <div className="grid gap-4 md:grid-cols-3">
           <div>
             <p className="text-sm text-slate-400">Authorization contact</p>
@@ -179,10 +182,10 @@ export function ProjectOverviewClient({ projectId }: { projectId: string }) {
         </div>
         <div className="space-y-3">
           {scans.slice(0, 4).map((scan) => (
-            <div key={scan.id} className="flex items-center justify-between rounded-lg border border-white/10 bg-surface-950 p-4">
+            <div key={scan.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-surface-950 p-4">
               <div>
                 <p className="font-medium text-white">
-                  <Link href={`/scans/${scan.id}`} className="text-cyan-100 hover:text-cyan-200">
+                  <Link href={`/scans/${scan.id}`} className="break-all text-cyan-100 hover:text-cyan-200">
                     {scan.id}
                   </Link>
                 </p>

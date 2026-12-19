@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { notify } from "@/components/ui/toast";
 import { Card } from "@/components/ui/card";
 import { InlineLoader } from "@/components/ui/page-loader";
 import { apiFetch, parseApiDate, type Project } from "@/lib/api";
@@ -66,6 +67,7 @@ export function ProjectScopeSettings({ projectId }: { projectId: string }) {
       });
       setProject(updatedProject);
       setSaved(true);
+      notify("Project scope updated.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not update project scope.");
     } finally {

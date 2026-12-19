@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Download, FileSpreadsheet, FileText } from "lucide-react";
+import { Download, FileSpreadsheet, FileText, LoaderCircle } from "lucide-react";
+import { notify } from "@/components/ui/toast";
+import { InlineLoader } from "@/components/ui/page-loader";
 import { Card } from "@/components/ui/card";
 import { apiFetch, downloadReport, formatApiDateTime, type Report, type Scan } from "@/lib/api";
 import { formatReportCoverageSummary } from "@/lib/scan-coverage-presentation";
@@ -10,7 +12,9 @@ export function ReportsClient({ projectId }: { projectId: string }) {
   const [reports, setReports] = useState<Report[]>([]);
   const [scans, setScans] = useState<Scan[]>([]);
   const [selectedScanId, setSelectedScanId] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState<"pdf" | "excel" | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [downloading, setDownloading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadReports = useCallback(async () => {
@@ -25,7 +29,7 @@ export function ReportsClient({ projectId }: { projectId: string }) {
   }, [projectId]);
 
   useEffect(() => {
-    Promise.all([loadReports(), loadScans()]).catch((err) => setError(err instanceof Error ? err.message : "Could not load reports."));
+    Promise.all([loadReports(), loadScans()]).catch((err) => setError(err instanceof Error ? err.message : "Could not load reports.")).finally(() => setInitialLoading(false));
   }, [loadReports, loadScans]);
 
   const selectedScan = scans.find((scan) => scan.id === selectedScanId);
@@ -51,7 +55,7 @@ export function ReportsClient({ projectId }: { projectId: string }) {
       setError("Choose a scan before generating a report.");
       return;
     }
-    setLoading(true);
+    setLoading(type);
     try {
       const report = await apiFetch<Report>(`/projects/${projectId}/reports/${type}`, {
         method: "POST",
@@ -60,13 +64,28 @@ export function ReportsClient({ projectId }: { projectId: string }) {
       await loadReports();
       if (report.status === "ready") {
         await downloadReport(report.id);
+        notify("Report generated. Download started.");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not generate report.");
     } finally {
-      setLoading(false);
+      setLoading(null);
     }
   }
+
+  async function download(id: string) {
+    setDownloading(id);
+    try {
+      await downloadReport(id);
+      notify("Report download started.");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not download report.", "error");
+    } finally {
+      setDownloading(null);
+    }
+  }
+
+  if (initialLoading) return <Card><InlineLoader label="Loading reports and scan selection" /></Card>;
 
   return (
     <div className="space-y-5">
@@ -94,16 +113,16 @@ export function ReportsClient({ projectId }: { projectId: string }) {
           <FileText className="mb-5 text-cyan-200" size={28} />
           <h2 className="text-lg font-semibold text-white">PDF executive report</h2>
           <p className="mt-3 leading-7 text-slate-400">Cover page, scan score summary, findings, recommendations, and authorization disclaimer.</p>
-          <button disabled={loading || !selectedScanId} onClick={() => generate("pdf")} className="mt-6 inline-flex h-10 items-center justify-center gap-2 rounded-md border border-white/12 bg-white/8 px-4 text-sm font-semibold text-slate-100 transition hover:bg-white/12 disabled:opacity-60">
-            <Download size={17} /> Generate PDF
+          <button disabled={loading !== null || !selectedScanId} onClick={() => generate("pdf")} className="mt-6 inline-flex h-10 items-center justify-center gap-2 rounded-md border border-white/12 bg-white/8 px-4 text-sm font-semibold text-slate-100 transition hover:bg-white/12 disabled:opacity-60">
+            {loading === "pdf" ? <LoaderCircle size={17} className="animate-spin" /> : <Download size={17} />}{loading === "pdf" ? "Generating PDF…" : "Generate PDF"}
           </button>
         </Card>
         <Card>
           <FileSpreadsheet className="mb-5 text-emerald-200" size={28} />
           <h2 className="text-lg font-semibold text-white">Excel workbook</h2>
           <p className="mt-3 leading-7 text-slate-400">Summary, assets, findings, ports, headers, SSL/TLS, technologies, and selected scan metadata sheets.</p>
-          <button disabled={loading || !selectedScanId} onClick={() => generate("excel")} className="mt-6 inline-flex h-10 items-center justify-center gap-2 rounded-md border border-white/12 bg-white/8 px-4 text-sm font-semibold text-slate-100 transition hover:bg-white/12 disabled:opacity-60">
-            <Download size={17} /> Generate Excel
+          <button disabled={loading !== null || !selectedScanId} onClick={() => generate("excel")} className="mt-6 inline-flex h-10 items-center justify-center gap-2 rounded-md border border-white/12 bg-white/8 px-4 text-sm font-semibold text-slate-100 transition hover:bg-white/12 disabled:opacity-60">
+            {loading === "excel" ? <LoaderCircle size={17} className="animate-spin" /> : <Download size={17} />}{loading === "excel" ? "Generating Excel…" : "Generate Excel"}
           </button>
         </Card>
       </div>
@@ -111,7 +130,7 @@ export function ReportsClient({ projectId }: { projectId: string }) {
         <h2 className="mb-4 text-lg font-semibold text-white">Generated reports</h2>
         <div className="space-y-3">
           {reports.map((report) => (
-            <div key={report.id} className="flex items-center justify-between rounded-lg border border-white/10 bg-surface-950 p-4">
+            <div key={report.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-surface-950 p-4">
               <div>
                 <p className="font-medium text-white">{report.report_type.toUpperCase()} report</p>
                 <p className="text-sm text-slate-400">{reportScanLabel(report)}</p>
@@ -119,7 +138,7 @@ export function ReportsClient({ projectId }: { projectId: string }) {
                 {report.error_message ? <p className="mt-1 text-sm text-red-200">{report.error_message}</p> : null}
               </div>
               {report.status === "ready" ? (
-                <button onClick={() => downloadReport(report.id)} className="rounded-md border border-white/12 bg-white/8 px-3 py-2 text-sm text-slate-100 transition hover:bg-white/12">Download</button>
+                <button disabled={downloading !== null} onClick={() => download(report.id)} className="rounded-md border border-white/12 bg-white/8 px-3 py-2 text-sm text-slate-100 transition hover:bg-white/12 disabled:opacity-60">{downloading === report.id ? "Downloading…" : "Download"}</button>
               ) : null}
             </div>
           ))}

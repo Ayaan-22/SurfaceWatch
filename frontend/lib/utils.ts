@@ -19,3 +19,14 @@ export function riskTone(level: string) {
       return "border-slate-400/30 bg-slate-500/10 text-slate-200";
   }
 }
+
+
+export function riskMeterTone(level: string) {
+  switch (level.toLowerCase()) {
+    case "critical": return "bg-red-400";
+    case "high": return "bg-orange-400";
+    case "medium": return "bg-amber-400";
+    case "low": return "bg-emerald-400";
+    default: return "bg-cyan-300";
+  }
+}

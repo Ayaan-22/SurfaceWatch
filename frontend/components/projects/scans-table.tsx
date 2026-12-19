@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
-import { InlineLoader } from "@/components/ui/page-loader";
+import { PageLoader } from "@/components/ui/page-loader";
 import { apiDateMs, apiFetch, formatApiDateTime, type Scan } from "@/lib/api";
 import { scans as demoScans } from "@/lib/demo-data";
 import { SCAN_COVERAGE_HEADINGS } from "@/lib/scan-coverage-presentation";
@@ -22,6 +22,8 @@ export function ScansTable({ projectId }: { projectId?: string }) {
       .finally(() => setLoading(false));
   }, [projectId]);
 
+  if (loading) return <PageLoader title="Loading scan history" detail="Collecting recorded scans and coverage." />;
+
   const rows = apiScans
     ? apiScans.map((scan) => ({
         id: scan.id,
@@ -35,11 +37,10 @@ export function ScansTable({ projectId }: { projectId?: string }) {
         score: scan.risk_score,
         profile: scan.scan_profile
       }))
-    : demoScans;
+    : projectId ? [] : demoScans;
 
   return (
     <Card>
-      {loading ? <InlineLoader label="Loading scan history" /> : null}
       {error ? <p className="mb-4 rounded-md border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-100">{error}</p> : null}
       <div className="overflow-x-auto">
         <table className="w-full min-w-[920px] text-left text-sm">

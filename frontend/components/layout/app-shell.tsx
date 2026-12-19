@@ -2,121 +2,152 @@
 
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
-import { Bell, FileText, FolderKanban, LayoutDashboard, PanelLeftClose, PanelLeftOpen, Radar, Settings, ShieldCheck } from "lucide-react";
+import { Bell, ChevronRight, FileText, FolderKanban, Globe2, LayoutDashboard, Menu, PanelLeftClose, PanelLeftOpen, Plus, Radar, ScanLine, Settings, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import Link from "next/link";
 import { AuthGate, LogoutButton } from "@/components/auth/auth-gate";
-import { WorkspaceTitle } from "@/components/layout/workspace-title";
+import { NotificationBell } from "@/components/notifications/notification-bell";
+import { ThemeControl } from "@/components/system/theme-control";
 import { Button } from "@/components/ui/button";
 import { apiFetch, type Project } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-const PROJECT_PATH_PATTERN = /^\/projects\/([^/]+)/;
 const SIDEBAR_COLLAPSED_KEY = "surfacewatch_sidebar_collapsed";
 
+const projectTabs = [
+  { name: "Overview", path: "", Icon: LayoutDashboard },
+  { name: "Assets", path: "/assets", Icon: Globe2 },
+  { name: "Findings", path: "/findings", Icon: ShieldAlert },
+  { name: "Scans", path: "/scans", Icon: ScanLine },
+  { name: "Reports", path: "/reports", Icon: FileText },
+  { name: "Scope settings", path: "/settings", Icon: Settings }
+];
+
 export function AppShell({ children }: { children: React.ReactNode }) {
+  return <AuthGate><Workspace>{children}</Workspace></AuthGate>;
+}
+
+function Workspace({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const [firstProjectId, setFirstProjectId] = useState<string | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const id = /^\/projects\/([^/]+)/.exec(pathname)?.[1];
+  const currentProjectId = id && id !== "new" ? id : null;
+  const currentProject = projects.find((project) => project.id === currentProjectId);
+  const reportsId = currentProjectId ?? projects[0]?.id;
 
   useEffect(() => {
-    const match = PROJECT_PATH_PATTERN.exec(pathname);
-    if (!match?.[1]) {
-      apiFetch<Project[]>("/projects")
-        .then((projects) => {
-          if (projects && projects[0]) {
-            setFirstProjectId(projects[0].id);
-          }
-        })
-        .catch(() => {});
-    }
+    let active = true;
+    apiFetch<Project[]>("/projects").then((rows) => { if (active) setProjects(rows); }).catch(() => {});
+    return () => { active = false; };
   }, [pathname]);
 
   useEffect(() => {
     setSidebarCollapsed(window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true");
   }, []);
 
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    function onEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setMobileOpen(false);
+    }
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, []);
+
   function toggleSidebar() {
     setSidebarCollapsed((collapsed) => {
-      const next = !collapsed;
-      window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next));
-      return next;
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(!collapsed));
+      return !collapsed;
     });
   }
 
-  const match = PROJECT_PATH_PATTERN.exec(pathname);
-  const currentProjectId = match?.[1] || firstProjectId;
-
-  const reportsHref = currentProjectId && currentProjectId !== "new"
-    ? `/projects/${currentProjectId}/reports`
-    : "/projects";
-
+  const isReport = Boolean(currentProjectId && pathname.endsWith("/reports"));
   const nav = [
-    { key: "dashboard", label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
-    { key: "projects", label: "Projects", href: "/projects", icon: FolderKanban },
-    { key: "reports", label: "Reports", href: reportsHref, icon: FileText },
-    { key: "notifications", label: "Notifications", href: "/notifications", icon: Bell },
-    { key: "settings", label: "Settings", href: "/settings", icon: Settings }
+    { label: "Dashboard", href: "/dashboard", Icon: LayoutDashboard, active: pathname === "/dashboard" },
+    { label: "Projects", href: "/projects", Icon: FolderKanban, active: (pathname.startsWith("/projects") && !isReport) || pathname.startsWith("/scans/") },
+    { label: "Reports", href: reportsId ? `/projects/${reportsId}/reports` : "/projects", Icon: FileText, active: isReport },
+    { label: "Notifications", href: "/notifications", Icon: Bell, active: pathname === "/notifications" },
+    { label: "Settings", href: "/settings", Icon: Settings, active: pathname === "/settings" }
   ];
 
+  const activeTab = projectTabs.find((tab) => pathname === `/projects/${currentProjectId}${tab.path}`);
+  const pageName = currentProjectId ? activeTab?.name ?? "Project" : id === "new" ? "New project" : pathname.startsWith("/scans/") ? "Scan detail" : nav.find((item) => item.active)?.label ?? "Workspace";
+
+  function navigation(compact: boolean) {
+    return (
+      <nav aria-label="Workspace navigation" className="space-y-1.5">
+        {nav.map(({ label, href, Icon, active }) => (
+          <Link key={label} href={href} title={compact ? label : undefined} aria-current={active ? "page" : undefined}
+            className={cn("group relative flex min-h-11 items-center gap-3 rounded-lg border border-transparent px-3 text-sm font-medium transition", compact && "justify-center px-0", active ? "border-cyan-300/15 bg-cyan-300/10 text-cyan-200" : "text-slate-400 hover:bg-white/8 hover:text-white")}>
+            {active && <span className="absolute -left-1 h-6 w-0.5 rounded-full bg-cyan-300" />}
+            <Icon size={19} className={cn("shrink-0", active && "drop-shadow-[0_0_6px_rgb(var(--cyan-300)/.25)]")} />
+            <span className={compact ? "sr-only" : "flex-1"}>{label}</span>
+            {!compact && active && <ChevronRight size={14} className="opacity-65" />}
+          </Link>
+        ))}
+      </nav>
+    );
+  }
+
   return (
-    <AuthGate>
-    <div className="min-h-screen bg-surface-950 text-slate-100">
-      <aside className={cn("fixed inset-y-0 left-0 z-30 hidden overflow-hidden border-r border-white/10 bg-surface-900 px-3 py-4 transition-[width] duration-200 lg:block", sidebarCollapsed ? "w-20" : "w-60")}>
-        <div className={cn("flex items-center gap-2", sidebarCollapsed ? "flex-col" : "justify-between")}>
-        <Link href="/dashboard" className={cn("flex min-w-0 items-center gap-3 rounded-lg px-1", sidebarCollapsed && "justify-center")}>
-          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-cyan-300 text-slate-950">
-            <Radar size={22} />
-          </span>
-          <div className={cn("min-w-0", sidebarCollapsed && "hidden")}>
-            <div className="font-semibold">SurfaceWatch</div>
-            <div className="text-xs text-slate-400">Authorized ASM</div>
-          </div>
-        </Link>
-        <button
-          type="button"
-          onClick={toggleSidebar}
-          className="grid h-9 w-9 place-items-center rounded-md border border-white/10 text-slate-300 transition hover:bg-white/8 hover:text-white"
-          aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-          title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-        >
-          {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
-        </button>
+    <div className="workspace-background min-h-screen text-slate-100">
+      <a href="#workspace-content" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[120] focus:rounded-lg focus:bg-cyan-300 focus:p-3 focus:text-slate-950">Skip to content</a>
+      <aside className={cn("fixed inset-y-0 left-0 z-30 hidden flex-col overflow-hidden border-r border-white/10 bg-surface-900 px-3 py-5 transition-[width] duration-300 ease-out lg:flex", sidebarCollapsed ? "w-[76px]" : "w-[248px]")}>
+        <div className={cn("flex min-w-0 items-center gap-3", sidebarCollapsed ? "flex-col" : "justify-between")}>
+          <Link href="/dashboard" className="flex min-w-0 items-center gap-3 rounded-lg px-1" aria-label="SurfaceWatch dashboard">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-cyan-300 text-slate-950 shadow-sm"><Radar size={23} strokeWidth={2.3} /></span>
+            {!sidebarCollapsed && <span className="min-w-0"><span className="block text-base font-bold tracking-tight text-white">SurfaceWatch</span><span className="block text-xs text-slate-400">Exposure monitoring</span></span>}
+          </Link>
+          <button type="button" onClick={toggleSidebar} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-white/8 hover:text-white" aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}>
+            {sidebarCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+          </button>
         </div>
-        <nav className={cn("space-y-1", sidebarCollapsed ? "mt-6" : "mt-8")}>
-          {nav.map((item) => (
-            <Link
-              key={item.key}
-              href={item.href}
-              title={sidebarCollapsed ? item.label : undefined}
-              className={cn(
-                "flex items-center gap-3 rounded-md px-3 py-2.5 text-sm text-slate-300 transition hover:bg-white/8 hover:text-white",
-                sidebarCollapsed && "justify-center px-2"
-              )}
-            >
-              <item.icon size={18} className="shrink-0" />
-              <span className={cn(sidebarCollapsed && "sr-only")}>{item.label}</span>
-            </Link>
-          ))}
-        </nav>
-        <div className={cn("absolute bottom-5 left-3 right-3 rounded-lg border border-emerald-400/20 bg-emerald-500/10 text-sm text-emerald-100", sidebarCollapsed ? "grid h-14 place-items-center p-0" : "p-4")}>
-          <div className={cn("flex items-center gap-2 font-semibold", !sidebarCollapsed && "mb-2")}>
-            <ShieldCheck size={16} className="shrink-0" />
-            <span className={cn(sidebarCollapsed && "sr-only")}>Authorized use only</span>
-          </div>
-          <p className={cn("text-xs leading-5 text-emerald-100/80", sidebarCollapsed && "sr-only")}>Only monitor domains and IPs you own or have written permission to assess.</p>
+        <div className="mt-9">
+          {!sidebarCollapsed && <p className="mb-3 px-3 text-[11px] font-semibold uppercase tracking-[.13em] text-slate-500">Workspace</p>}
+          {navigation(sidebarCollapsed)}
+        </div>
+        <div className="mt-auto space-y-3">
+          <Link href="/ethical-use" title="Authorized use policy" className={cn("flex items-center gap-3 rounded-xl border border-emerald-400/20 bg-emerald-500/8 text-emerald-100 hover:bg-emerald-500/12", sidebarCollapsed ? "justify-center p-3" : "p-3.5")}>
+            <ShieldCheck size={20} className="shrink-0 text-emerald-200" />
+            {!sidebarCollapsed && <span><span className="block text-xs font-semibold">Authorized use only</span><span className="mt-1 block text-[11px] leading-4 text-slate-400">Monitor approved external assets.</span></span>}
+          </Link>
+          <div className={cn("border-t border-white/10 pt-2", sidebarCollapsed && "[&_button]:justify-center [&_button]:px-0 [&_button_span]:sr-only")}><LogoutButton /></div>
         </div>
       </aside>
-      <main className={cn("transition-[padding] duration-200", sidebarCollapsed ? "lg:pl-20" : "lg:pl-60")}>
-        <header className="sticky top-0 z-20 flex h-20 items-center justify-between border-b border-white/10 bg-surface-950 px-5 shadow-[0_1px_0_rgba(255,255,255,0.04)] lg:px-8">
-          <WorkspaceTitle />
-          <div className="flex items-center gap-3">
-            <Button href="/projects/new" variant="secondary">New project</Button>
-            <LogoutButton />
+      <main className={cn("min-w-0 lg:transition-[padding] lg:duration-300 lg:ease-out", sidebarCollapsed ? "lg:pl-[76px]" : "lg:pl-[248px]")}>
+        <header className="sticky top-0 z-20 border-b border-white/10 bg-surface-950/95 backdrop-blur-xl">
+          <div className="flex h-[68px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+            <div className="flex min-w-0 items-center gap-3">
+              <button type="button" onClick={() => setMobileOpen(!mobileOpen)} aria-label={mobileOpen ? "Close navigation" : "Open navigation"} aria-expanded={mobileOpen} aria-controls="mobile-navigation" className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-white/10 text-slate-300 lg:hidden">{mobileOpen ? <X size={20} /> : <Menu size={20} />}</button>
+              <div className="flex min-w-0 items-center gap-2 text-sm">
+                <span className="hidden shrink-0 text-slate-400 sm:block">Workspace</span><ChevronRight size={14} className="hidden shrink-0 text-slate-500 sm:block" />
+                {currentProjectId && <><Link href={`/projects/${currentProjectId}`} className="hidden max-w-[220px] truncate font-medium text-slate-300 hover:text-cyan-200 md:block">{currentProject?.company_name ?? "Project"}</Link><ChevronRight size={14} className="hidden shrink-0 text-slate-500 md:block" /></>}
+                <span className="truncate font-semibold text-white">{pageName}</span>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+              <ThemeControl compact />
+              <NotificationBell />
+              <Button href="/projects/new" className="h-10 px-2.5 sm:px-4"><Plus size={17} /><span className="hidden sm:inline">New project</span><span className="sr-only sm:hidden">New project</span></Button>
+            </div>
           </div>
+          {mobileOpen && <div id="mobile-navigation" className="popover-enter border-t border-white/10 bg-surface-900 px-4 py-4 lg:hidden">{navigation(false)}<div className="mt-3 border-t border-white/10 pt-2"><LogoutButton /></div></div>}
+          {currentProjectId && (
+            <nav aria-label="Project navigation" className="flex gap-1 overflow-x-auto px-4 sm:px-6 lg:px-8">
+              {projectTabs.map(({ name, path, Icon }) => {
+                const href = `/projects/${currentProjectId}${path}`;
+                const active = pathname === href;
+                return <Link key={name} href={href} aria-current={active ? "page" : undefined} className={cn("flex shrink-0 items-center gap-2 border-b-2 px-3 py-3 text-xs font-semibold sm:text-sm", active ? "border-cyan-300 text-cyan-200" : "border-transparent text-slate-400 hover:text-white")}><Icon size={15} />{name}</Link>;
+              })}
+            </nav>
+          )}
         </header>
-        <div key={pathname} className="page-enter px-5 py-8 lg:px-10">{children}</div>
+        <div id="workspace-content" key={pathname} className="page-enter mx-auto min-w-0 max-w-[1800px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">{children}</div>
       </main>
     </div>
-    </AuthGate>
   );
 }

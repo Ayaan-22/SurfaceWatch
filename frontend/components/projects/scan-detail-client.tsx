@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, RefreshCw, RotateCcw, Search, StopCircle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { notify } from "@/components/ui/toast";
 import { Card } from "@/components/ui/card";
 import { PageLoader } from "@/components/ui/page-loader";
 import {
@@ -308,10 +310,10 @@ function CoverageBar({ label, percent, summary, detail, tone = "bg-cyan-300" }: 
           aria-valuemin={0}
           aria-valuenow={percent}
           aria-valuetext={percentText}
-          className="mt-3 h-2 overflow-hidden rounded-full bg-black/30"
+          className="mt-3 h-2 overflow-hidden rounded-full bg-surface-700"
           role="progressbar"
         >
-          <div className={`h-full rounded-full transition-[width] ${tone}`} style={{ width: `${percent}%` }} />
+          <div className={`h-full rounded-full transition-[width] duration-500 ${tone}`} style={{ width: `${percent}%` }} />
         </div>
       ) : null}
       <p className="mt-3 text-xs leading-5 text-slate-400">{detail}</p>
@@ -743,6 +745,7 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
       const cancelledScan = await apiFetch<Scan>(`/scans/${scanId}/cancel`, { method: "POST" });
       refreshGeneration.current += 1;
       setScan(cancelledScan);
+      notify("Scan cancellation recorded.");
       setRequestedGeneration(refreshGeneration.current);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not cancel scan.");
@@ -836,7 +839,7 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-sm text-slate-400">Scan detail</p>
+          <Link href={`/projects/${scan.project_id}/scans`} className="inline-flex items-center gap-1 text-sm font-medium text-cyan-200 hover:underline">Scan history / Detail</Link>
           <h1 className="break-all text-3xl font-semibold text-white">{scan.id}</h1>
           <p className="mt-2 text-sm capitalize text-slate-400">
             {scan.scan_profile} profile · {scan.trigger} trigger · attempt {scan.attempt_count} · {scan.started_at ? `started ${formatApiDateTime(scan.started_at)}` : "not started"}

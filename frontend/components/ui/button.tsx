@@ -1,10 +1,10 @@
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 
-const base = "inline-flex h-10 items-center justify-center gap-2 rounded-md px-4 text-sm font-semibold transition focus:outline-none focus:ring-2 focus:ring-cyan-300/60";
+const base = "inline-flex h-10 items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold pressable transition focus:outline-none focus:ring-2 focus:ring-cyan-300/60";
 const variants = {
-  primary: "bg-cyan-300 text-slate-950 hover:bg-cyan-200",
-  secondary: "border border-white/12 bg-white/8 text-slate-100 hover:bg-white/12",
+  primary: "bg-cyan-300 text-slate-950 shadow-sm hover:bg-cyan-200",
+  secondary: "border border-white/12 bg-surface-850 text-slate-100 hover:border-cyan-300/30 hover:bg-white/8",
   danger: "border border-red-400/40 bg-red-500/14 text-red-100 hover:bg-red-500/20"
 };
 
