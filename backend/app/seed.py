@@ -8,9 +8,11 @@ from app.models.mixins import utc_now
 from app.services.security import DEMO_ACCOUNT_EMAIL, hash_password
 
 
-def seed_demo_data(db: Session) -> None:
+def seed_demo_data(db: Session, demo_admin_password: str) -> None:
     existing = db.scalar(select(User).where(User.email == DEMO_ACCOUNT_EMAIL))
     if existing:
+        existing.hashed_password = hash_password(demo_admin_password)
+        existing.token_version += 1
         project = db.scalar(select(Project).where(Project.owner_id == existing.id))
         if project:
             project.main_domain = "northstar-demo.test"
@@ -23,7 +25,7 @@ def seed_demo_data(db: Session) -> None:
     user = User(
         email=DEMO_ACCOUNT_EMAIL,
         full_name="SurfaceWatch Demo",
-        hashed_password=hash_password("SurfaceWatchDemo123!"),
+        hashed_password=hash_password(demo_admin_password),
         role="admin",
     )
     project = Project(

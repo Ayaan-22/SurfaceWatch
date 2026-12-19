@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, status
@@ -10,6 +11,7 @@ from app.routes.deps import CurrentUser, DbSession, get_owned_project
 from app.schemas.report import ReportCreateRequest, ReportRead
 
 router = APIRouter(tags=["reports"])
+logger = logging.getLogger("surfacewatch.reports")
 
 
 def _get_project_scan(project: Project, scan_id: str, db: DbSession) -> Scan:
@@ -35,13 +37,14 @@ def create_pdf_report(project_id: str, payload: ReportCreateRequest, db: DbSessi
         path = build_pdf_report(db, project, report)
         report.file_path = str(path)
         report.status = "ready"
-    except Exception as exc:
+    except Exception:
+        logger.exception("PDF report generation failed", extra={"report_id": report.id})
         report.status = "failed"
-        report.error_message = str(exc)
+        report.error_message = "Report generation failed. Check server logs for details."
     db.commit()
     db.refresh(report)
     if report.status == "failed":
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"PDF report generation failed: {report.error_message}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Report generation failed.")
     return report
 
 
@@ -56,13 +59,14 @@ def create_excel_report(project_id: str, payload: ReportCreateRequest, db: DbSes
         path = build_excel_report(db, project, report)
         report.file_path = str(path)
         report.status = "ready"
-    except Exception as exc:
+    except Exception:
+        logger.exception("Excel report generation failed", extra={"report_id": report.id})
         report.status = "failed"
-        report.error_message = str(exc)
+        report.error_message = "Report generation failed. Check server logs for details."
     db.commit()
     db.refresh(report)
     if report.status == "failed":
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Excel report generation failed: {report.error_message}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Report generation failed.")
     return report
 
 

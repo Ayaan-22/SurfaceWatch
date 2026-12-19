@@ -1,9 +1,12 @@
-export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000/api/v1";
+export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1";
 const GET_RETRY_DELAYS_MS = [500, 1000, 2000, 4000];
 const API_ATTEMPT_TIMEOUT_MS = 15000;
 const RETRYABLE_STATUS_CODES = new Set([502, 503, 504]);
-const TOKEN_KEY = "surfacewatch_token";
 const API_TIMESTAMP_WITH_TIMEZONE = /(?:z|[+-]\d{2}:?\d{2})$/i;
+
+if (typeof window !== "undefined") {
+  window.localStorage.removeItem("surfacewatch_token");
+}
 
 export type Project = {
   id: string;
@@ -179,19 +182,6 @@ export type ScanLog = {
   created_at: string;
 };
 
-export function getToken() {
-  if (typeof window === "undefined") return null;
-  return window.localStorage.getItem(TOKEN_KEY);
-}
-
-export function setToken(token: string) {
-  window.localStorage.setItem(TOKEN_KEY, token);
-}
-
-export function clearToken() {
-  window.localStorage.removeItem(TOKEN_KEY);
-}
-
 export function parseApiDate(value: string) {
   const normalized = API_TIMESTAMP_WITH_TIMEZONE.test(value) ? value : `${value}Z`;
   return new Date(normalized);
@@ -275,7 +265,6 @@ async function ensureApiAvailable() {
 }
 
 export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getToken();
   if (!isRetryableMethod((options.method ?? "GET").toUpperCase())) {
     // Wake a sleeping Free API before sending a write, so the write itself is
     // sent once only after readiness has recovered.
@@ -283,9 +272,10 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   }
   const response = await fetchWithRecovery(`${API_BASE_URL}${path}`, {
     ...options,
+    credentials: "include",
     headers: {
       "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      "X-SurfaceWatch-Request": "1",
       ...options.headers
     }
   });
@@ -308,12 +298,10 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 }
 
 export async function login(email: string, password: string) {
-  const token = await apiFetch<{ access_token: string }>("/auth/login", {
+  return apiFetch<{ message: string }>("/auth/login", {
     method: "POST",
     body: JSON.stringify({ email, password })
   });
-  setToken(token.access_token);
-  return token;
 }
 
 export async function register(fullName: string, email: string, password: string) {
@@ -325,9 +313,9 @@ export async function register(fullName: string, email: string, password: string
 }
 
 export async function downloadReport(reportId: string) {
-  const token = getToken();
   const response = await fetchWithRecovery(`${API_BASE_URL}/reports/${reportId}/download`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {}
+    credentials: "include",
+    headers: { "X-SurfaceWatch-Request": "1" }
   });
   if (!response.ok) {
     throw new Error(`Download failed with status ${response.status}`);

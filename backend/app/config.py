@@ -1,7 +1,9 @@
 import json
 import os
+import secrets
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -16,14 +18,16 @@ class Settings(BaseModel):
     redis_url: str = "redis://redis:6379/0"
 
     secret_key: str = Field(
-        default="development-only-change-me-32-bytes",
+        default_factory=lambda: secrets.token_urlsafe(48),
         min_length=16,
-        description="JWT signing secret. Override in production.",
+        description="JWT signing secret. Set explicitly in production.",
     )
+    demo_admin_password: str | None = None
     access_token_expire_minutes: int = 60 * 8
     algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
 
     cors_origins: list[str] = ["http://localhost:3000"]
+    trusted_proxy_ips: list[str] = Field(default_factory=list)
     allow_internal_targets: bool = False
     scan_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
     discovery_timeout_seconds: float = Field(default=15.0, gt=0, le=60)
@@ -129,26 +133,39 @@ class Settings(BaseModel):
     ]
 
 
-def _validate_settings(settings: Settings) -> None:
+def _validate_settings(settings: Settings, secret_key_configured: bool = True) -> None:
     if settings.environment != "production":
         return
 
     errors: list[str] = []
     if settings.debug:
         errors.append("DEBUG must be false")
-    if settings.secret_key in {
-        "change-me-in-production",
-        "change-this-to-a-long-random-secret",
-        "development-only-change-me-32-bytes",
-        "replace-with-at-least-32-random-characters",
-    } or len(settings.secret_key) < 32:
+    if (
+        not secret_key_configured
+        or len(settings.secret_key) < 32
+        or settings.secret_key in {
+            "change-me-in-production",
+            "change-this-to-a-long-random-secret",
+            "replace-with-at-least-32-random-characters",
+        }
+    ):
         errors.append("SECRET_KEY must be a long random value")
-    if settings.database_url.startswith("sqlite"):
-        errors.append("DATABASE_URL must not use SQLite")
+    if not settings.database_url or settings.database_url.startswith("sqlite"):
+        errors.append("DATABASE_URL must be configured and must not use SQLite")
     if settings.allow_internal_targets:
         errors.append("ALLOW_INTERNAL_TARGETS must be false")
-    if "*" in settings.cors_origins or any("localhost" in origin or "127.0.0.1" in origin for origin in settings.cors_origins):
-        errors.append("CORS_ORIGINS must contain production origins only")
+    if (
+        not settings.cors_origins
+        or "*" in settings.cors_origins
+        or any(
+            "localhost" in origin
+            or "127.0.0.1" in origin
+            or urlsplit(origin).scheme != "https"
+            or not urlsplit(origin).netloc
+            for origin in settings.cors_origins
+        )
+    ):
+        errors.append("CORS_ORIGINS must contain HTTPS production origins only")
 
     if errors:
         raise RuntimeError(f"Invalid production configuration: {'; '.join(errors)}")
@@ -175,6 +192,12 @@ def get_settings() -> Settings:
         except json.JSONDecodeError:
             cors_origins = [item.strip() for item in cors_raw.split(",") if item.strip()]
 
+    trusted_proxy_ips = [
+        item.strip()
+        for item in os.getenv("TRUSTED_PROXY_IPS", "").split(",")
+        if item.strip()
+    ]
+
     ports_raw = os.getenv("DEFAULT_PORTS")
     default_ports = Settings().default_ports
     if ports_raw:
@@ -191,6 +214,7 @@ def get_settings() -> Settings:
         if item.strip()
     ]
 
+    configured_secret_key = os.getenv("SECRET_KEY")
     settings = Settings(
         app_name=os.getenv("APP_NAME", "SurfaceWatch API"),
         environment=os.getenv("ENVIRONMENT", "development"),
@@ -198,10 +222,12 @@ def get_settings() -> Settings:
         api_prefix=os.getenv("API_PREFIX", "/api/v1"),
         database_url=os.getenv("DATABASE_URL", "sqlite:///./surfacewatch.db"),
         redis_url=os.getenv("REDIS_URL", "redis://redis:6379/0"),
-        secret_key=os.getenv("SECRET_KEY", "development-only-change-me-32-bytes"),
+        secret_key=configured_secret_key or secrets.token_urlsafe(48),
+        demo_admin_password=os.getenv("DEMO_ADMIN_PASSWORD"),
         access_token_expire_minutes=int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", str(60 * 8))),
         algorithm=os.getenv("JWT_ALGORITHM", "HS256"),
         cors_origins=cors_origins,
+        trusted_proxy_ips=trusted_proxy_ips,
         allow_internal_targets=os.getenv("ALLOW_INTERNAL_TARGETS", "false").lower() == "true",
         scan_timeout_seconds=float(os.getenv("SCAN_TIMEOUT_SECONDS", "3.0")),
         discovery_timeout_seconds=float(os.getenv("DISCOVERY_TIMEOUT_SECONDS", "15.0")),
@@ -224,5 +250,5 @@ def get_settings() -> Settings:
         default_ports=default_ports,
         aggressive_ports=aggressive_ports,
     )
-    _validate_settings(settings)
+    _validate_settings(settings, secret_key_configured=bool(configured_secret_key))
     return settings

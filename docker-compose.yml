@@ -1,10 +1,12 @@
 x-scanner-environment: &scanner-environment
-  ENVIRONMENT: ${ENVIRONMENT:-production}
+  ENVIRONMENT: ${ENVIRONMENT:-development}
+  DEBUG: ${DEBUG:-true}
   DATABASE_URL: postgresql+psycopg://surfacewatch:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/surfacewatch
   REDIS_URL: redis://redis:6379/0
-  SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY}
+  SECRET_KEY: ${SECRET_KEY:-}
   JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
   CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS}
+  TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-}
   ALLOW_INTERNAL_TARGETS: "false"
   INLINE_SCAN_RUNNER: "false"
   SCAN_TIMEOUT_SECONDS: ${SCAN_TIMEOUT_SECONDS:-3}
@@ -51,11 +53,12 @@ services:
   backend:
     build: ./backend
     restart: unless-stopped
-    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-proxy-headers"]
     environment:
       <<: *scanner-environment
+      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - generated_reports:/app/generated_reports
     depends_on:
@@ -99,7 +102,7 @@ services:
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       backend:
         condition: service_healthy
