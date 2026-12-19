@@ -12,7 +12,18 @@ class Base(DeclarativeBase):
 
 settings = get_settings()
 connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
-engine = create_engine(settings.database_url, connect_args=connect_args, pool_pre_ping=True)
+if not settings.database_url.startswith("sqlite"):
+    # psycopg connect_timeout bounds startup/readiness checks when the database
+    # is restarting or unreachable. SQLAlchemy replaces stale connections after
+    # pool_pre_ping fails and recycles idle connections before they go stale.
+    connect_args["connect_timeout"] = 3
+engine = create_engine(
+    settings.database_url,
+    connect_args=connect_args,
+    pool_pre_ping=True,
+    pool_recycle=300,
+    pool_timeout=3,
+)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
 
