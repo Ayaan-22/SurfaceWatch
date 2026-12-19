@@ -4,10 +4,6 @@ const API_ATTEMPT_TIMEOUT_MS = 15000;
 const RETRYABLE_STATUS_CODES = new Set([502, 503, 504]);
 const API_TIMESTAMP_WITH_TIMEZONE = /(?:z|[+-]\d{2}:?\d{2})$/i;
 
-if (typeof window !== "undefined") {
-  window.localStorage.removeItem("surfacewatch_token");
-}
-
 export type Project = {
   id: string;
   company_name: string;
