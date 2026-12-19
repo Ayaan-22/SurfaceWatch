@@ -5,9 +5,9 @@ export const LEGACY_SIDEBAR_KEY = "surfacewatch_sidebar_collapsed";
 
 export const fontSizeOptions = [
   { value: "small", label: "Small", description: "14 px", scale: 0.875 },
-  { value: "default", label: "Default", description: "16 px", scale: 1 },
-  { value: "large", label: "Large", description: "18 px", scale: 1.125 },
-  { value: "extra-large", label: "Extra large", description: "20 px", scale: 1.25 }
+  { value: "default", label: "Default", description: "18 px", scale: 1.125 },
+  { value: "large", label: "Large", description: "20 px", scale: 1.25 },
+  { value: "extra-large", label: "Extra large", description: "22 px", scale: 1.375 }
 ] as const;
 
 export const densityOptions = [

@@ -7,6 +7,7 @@ import { InlineLoader } from "@/components/ui/page-loader";
 import { Card } from "@/components/ui/card";
 import { apiFetch, downloadReport, formatApiDateTime, type Report, type Scan } from "@/lib/api";
 import { formatReportCoverageSummary } from "@/lib/scan-coverage-presentation";
+import { REPORTS_CHANGED_EVENT } from "@/lib/report-navigation";
 
 export function ReportsClient({ projectId }: { projectId: string }) {
   const [reports, setReports] = useState<Report[]>([]);
@@ -61,6 +62,7 @@ export function ReportsClient({ projectId }: { projectId: string }) {
         method: "POST",
         body: JSON.stringify({ scan_id: selectedScanId })
       });
+      window.dispatchEvent(new Event(REPORTS_CHANGED_EVENT));
       await loadReports();
       if (report.status === "ready") {
         await downloadReport(report.id);

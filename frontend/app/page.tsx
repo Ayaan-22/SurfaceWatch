@@ -20,7 +20,7 @@ export default function LandingPage() {
         <div className="mx-auto grid max-w-7xl items-center gap-10 px-5 py-16 sm:px-8 lg:grid-cols-[1.1fr_0.9fr] lg:py-24">
           <div className="reveal">
             <p className="mb-5 flex items-center gap-2 text-sm font-semibold text-cyan-200"><Radar size={17} /> External exposure monitoring</p>
-            <h1 className="max-w-3xl text-5xl font-semibold leading-[1.08] tracking-tight text-white sm:text-6xl">See your attack surface.<br /><span className="text-cyan-200">Know your exposure.</span></h1>
+            <h1 className="max-w-3xl text-4xl font-bold leading-[1.08] tracking-tight text-white sm:text-5xl xl:text-6xl">See your attack surface.<br /><span className="text-cyan-200">Know your exposure.</span></h1>
             <p className="mt-6 max-w-xl text-lg leading-8 text-slate-300">Monitor authorized public assets, discover security gaps, and turn scan evidence into clear remediation priorities.</p>
             <div className="mt-8 flex flex-wrap gap-3"><Button href="/register" className="h-12">Create a workspace <ArrowRight size={18} /></Button><Button href="/dashboard" variant="secondary" className="h-12">Open dashboard</Button></div>
             <p className="mt-6 flex items-center gap-2 text-sm text-slate-400"><ShieldCheck size={17} className="text-emerald-200" /> Authorized domains and IPs only</p>

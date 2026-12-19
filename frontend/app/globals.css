@@ -243,11 +243,11 @@
 }
 
 :root {
-  --font-scale: 1;
+  --font-scale: 1.125;
   --interface-font: "Segoe UI Variable", Inter, "Segoe UI", system-ui, sans-serif;
   --radius-scale: 1;
   --sidebar-base-width: 248px;
-  --sidebar-font-adjustment: 0px;
+  --sidebar-font-adjustment: 20px;
   --sidebar-width: calc(var(--sidebar-base-width) + var(--sidebar-font-adjustment));
   --sidebar-surface: var(--surface-900);
   --panel-padding: 1.25rem;
@@ -264,9 +264,9 @@
   --list-item-padding: 1rem;
 }
 
-:root[data-font-size="small"] { --font-scale: 0.875; }
-:root[data-font-size="large"] { --font-scale: 1.125; --sidebar-font-adjustment: 20px; }
-:root[data-font-size="extra-large"] { --font-scale: 1.25; --sidebar-font-adjustment: 40px; }
+:root[data-font-size="small"] { --font-scale: 0.875; --sidebar-font-adjustment: 0px; }
+:root[data-font-size="large"] { --font-scale: 1.25; --sidebar-font-adjustment: 40px; }
+:root[data-font-size="extra-large"] { --font-scale: 1.375; --sidebar-font-adjustment: 60px; }
 :root[data-radius="sharp"] { --radius-scale: 0; }
 :root[data-radius="subtle"] { --radius-scale: 0.5; }
 :root[data-radius="rounded"] { --radius-scale: 1.666667; }
@@ -326,6 +326,7 @@ body {
   background: rgb(var(--surface-950));
   color: rgb(var(--slate-100));
   font-size: calc(1rem * var(--font-scale));
+  font-weight: 500;
   font-family: var(--interface-font);
   font-feature-settings: "ss01", "cv11";
   -webkit-font-smoothing: antialiased;

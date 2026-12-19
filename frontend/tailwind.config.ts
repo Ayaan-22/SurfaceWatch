@@ -16,6 +16,11 @@ const config: Config = {
         sans: ["var(--interface-font)"],
         mono: ['"Cascadia Code"', '"SFMono-Regular"', 'Consolas', 'monospace']
       },
+      fontWeight: {
+        medium: "600",
+        semibold: "700",
+        bold: "750"
+      },
       fontSize: {
         xs: scaledFont("0.75rem", "1rem"),
         sm: scaledFont("0.875rem", "1.25rem"),
