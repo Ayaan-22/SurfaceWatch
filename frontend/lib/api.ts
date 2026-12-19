@@ -1,4 +1,7 @@
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000/api/v1";
+const GET_RETRY_DELAYS_MS = [500, 1000, 2000, 4000];
+const API_ATTEMPT_TIMEOUT_MS = 15000;
+const RETRYABLE_STATUS_CODES = new Set([502, 503, 504]);
 const TOKEN_KEY = "surfacewatch_token";
 const API_TIMESTAMP_WITH_TIMEZONE = /(?:z|[+-]\d{2}:?\d{2})$/i;
 
@@ -206,9 +209,79 @@ export function apiDateMs(value: string) {
   return parseApiDate(value).getTime();
 }
 
+function wait(milliseconds: number) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function isRetryableMethod(method: string) {
+  return method === "GET" || method === "HEAD";
+}
+
+function dispatchApiConnectionEvent(name: string, detail?: Record<string, string | number>) {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(name, { detail }));
+  }
+}
+
+async function fetchWithRecovery(url: string, init: RequestInit) {
+  const method = (init.method ?? "GET").toUpperCase();
+  const retryDelays = isRetryableMethod(method) ? GET_RETRY_DELAYS_MS : [];
+
+  for (let attempt = 0; ; attempt += 1) {
+    const controller = new AbortController();
+    const abortFromCaller = () => controller.abort(init.signal?.reason);
+    if (init.signal?.aborted) {
+      throw new DOMException("The request was cancelled.", "AbortError");
+    }
+    init.signal?.addEventListener("abort", abortFromCaller, { once: true });
+    const timeoutId = setTimeout(() => controller.abort(), API_ATTEMPT_TIMEOUT_MS);
+
+    try {
+      const response = await fetch(url, { ...init, signal: controller.signal });
+      if (!RETRYABLE_STATUS_CODES.has(response.status) || attempt >= retryDelays.length) {
+        dispatchApiConnectionEvent("surfacewatch:api-retry-ended");
+        return response;
+      }
+      await response.body?.cancel();
+    } catch (error) {
+      if (init.signal?.aborted) {
+        throw error;
+      }
+      if (attempt >= retryDelays.length) {
+        dispatchApiConnectionEvent("surfacewatch:api-retry-ended");
+        if (isRetryableMethod(method)) {
+          throw new Error("The API is temporarily unavailable. Please try again shortly.", { cause: error });
+        }
+        throw error;
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      init.signal?.removeEventListener("abort", abortFromCaller);
+    }
+
+    const delay = retryDelays[attempt];
+    dispatchApiConnectionEvent("surfacewatch:api-retrying", { attempt: attempt + 1 });
+    console.info(`API request unavailable; retrying in ${delay}ms (attempt ${attempt + 1}).`);
+    await wait(delay);
+  }
+}
+
+async function ensureApiAvailable() {
+  const apiOrigin = API_BASE_URL.replace(/\/api\/v1\/?$/, "");
+  const response = await fetchWithRecovery(`${apiOrigin}/health/ready`, { method: "GET" });
+  if (!response.ok) {
+    throw new Error(`The API is not ready (HTTP ${response.status}). Please try again shortly.`);
+  }
+}
+
 export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  if (!isRetryableMethod((options.method ?? "GET").toUpperCase())) {
+    // Wake a sleeping Free API before sending a write, so the write itself is
+    // sent once only after readiness has recovered.
+    await ensureApiAvailable();
+  }
+  const response = await fetchWithRecovery(`${API_BASE_URL}${path}`, {
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -253,7 +326,7 @@ export async function register(fullName: string, email: string, password: string
 
 export async function downloadReport(reportId: string) {
   const token = getToken();
-  const response = await fetch(`${API_BASE_URL}/reports/${reportId}/download`, {
+  const response = await fetchWithRecovery(`${API_BASE_URL}/reports/${reportId}/download`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {}
   });
   if (!response.ok) {
