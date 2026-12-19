@@ -40,6 +40,16 @@ def create_app() -> FastAPI:
     )
 
     @app.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        if settings.environment == "production":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        return response
+
+    @app.middleware("http")
     async def log_requests(request: Request, call_next):
         started_at = time.perf_counter()
         status_code = 500
@@ -71,7 +81,7 @@ def create_app() -> FastAPI:
         allow_origins=[str(origin) for origin in settings.cors_origins],
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "X-SurfaceWatch-Request"],
     )
 
     @app.get("/health", tags=["system"])

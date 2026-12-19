@@ -11,7 +11,9 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 DEMO_ACCOUNT_EMAIL = "demo@surfacewatch.dev"
 
 
-def account_email_allowed(email: str) -> bool:
+def account_email_allowed(email: str, token_version: int | None = None) -> bool:
+    if email.lower() == DEMO_ACCOUNT_EMAIL and token_version is not None and token_version < 0:
+        return False
     return email.lower() != DEMO_ACCOUNT_EMAIL or get_settings().environment != "production"
 
 
