@@ -49,13 +49,14 @@ python -m venv .venv
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 alembic upgrade head
+$env:DEMO_ADMIN_PASSWORD = Read-Host "Choose a unique demo password (16+ characters)"
 python -m app.bootstrap
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
 Keep this terminal open. The API will be available at:
 
-- API base URL: `http://127.0.0.1:8000/api/v1`
+- API base URL: `http://localhost:8000/api/v1`
 - API docs: `http://127.0.0.1:8000/docs`
 
 ### 2. Start The Frontend
@@ -72,26 +73,22 @@ Open the app at `http://localhost:3000`.
 
 The development command uses Webpack to avoid a Turbopack hot-reload crash observed on Windows.
 
-Demo login:
+Demo login (created only when you seed the database):
 
 - Email: `demo@surfacewatch.dev`
-- Password: `SurfaceWatchDemo123!`
+- Password: the unique password you entered for `DEMO_ADMIN_PASSWORD`
+
+When upgrading an existing database, apply migrations and run the bootstrap with a new `DEMO_ADMIN_PASSWORD`. The migration disables demo accounts created by the old public seed password until that reseed rotates their password.
 
 ### 3. Register A New User
 
-Use the app UI at `http://localhost:3000/register`, or call the API directly:
-
-```powershell
-Invoke-RestMethod `
-  -Method Post `
-  -Uri http://127.0.0.1:8000/api/v1/auth/register `
-  -ContentType "application/json" `
-  -Body '{"email":"you@example.com","password":"ChangeMe123!","full_name":"Your Name"}'
-```
-
-Then log in at `http://localhost:3000/login`.
+Use the app UI at `http://localhost:3000/register`, then log in at `http://localhost:3000/login`.
 
 ## Docker Compose Setup
+
+### Development
+
+`.env.example` is the local development template. Docker Compose defaults to `ENVIRONMENT=development` and `DEBUG=true`, and binds the frontend and API to localhost only. If `SECRET_KEY` is blank, development generates a random key when the API starts, so sessions expire when that process restarts. Set a unique `DEMO_ADMIN_PASSWORD` only when seeding demo data.
 
 Use this path when you want PostgreSQL and Redis running in containers. Run from the repository root.
 
@@ -99,7 +96,7 @@ Use this path when you want PostgreSQL and Redis running in containers. Run from
 Copy-Item .env.example .env
 ```
 
-Set `POSTGRES_PASSWORD` to a random URL-safe value and `SECRET_KEY` to a separate random value of at least 32 characters. Then start the stack.
+Set `POSTGRES_PASSWORD` to a random URL-safe value in `.env`. Development can use the generated signing key. For development seeding, set `DEMO_ADMIN_PASSWORD` to another unique password of at least 16 characters. The seed account password is never stored in the repository.
 
 ```powershell
 docker compose up --build
@@ -116,7 +113,108 @@ Open:
 - Frontend: `http://localhost:3000`
 - API docs: `http://localhost:8000/docs`
 
-For production, set `ENVIRONMENT=production`, `DEBUG=false`, and `CORS_ORIGINS` to the public frontend origin. Set `NEXT_PUBLIC_API_URL` to the API URL reachable by the user's browser and rebuild the frontend when that URL changes.
+
+### Production
+
+Use [.env.production.example](/C:/Users/Home/Desktop/Projects/SurfaceWatch/.env.production.example) as a checklist for host settings. Set `ENVIRONMENT=production`, `DEBUG=false`, an explicit random `SECRET_KEY` of at least 32 characters, a production PostgreSQL `DATABASE_URL`, and `CORS_ORIGINS` to the exact public frontend origin. Set `NEXT_PUBLIC_API_URL` to the API URL reachable by the user's browser and rebuild the frontend when that URL changes. Production rejects blank or placeholder signing keys, SQLite, local or wildcard CORS origins, and internal-target scanning. Secure cookies and HSTS are enabled, and demo seeding is disabled.
+
+Never set `DEMO_ADMIN_PASSWORD` in production. The bootstrap command exits in production. If you configure trusted reverse proxies, list their IP addresses or CIDRs in `TRUSTED_PROXY_IPS`; forwarded client addresses are ignored otherwise. Production services should be exposed through the hosting provider's HTTPS proxy, not the local-only Docker Compose port mappings.
+
+## Render Deployment
+
+Deploy two Docker web services from this repository. The frontend and API can each be on Render Free, but each service may spin down independently after 15 minutes without inbound traffic. The first request after sleep can take about a minute; the browser retries safe API reads for temporary gateway errors. Writes are not retried automatically, to avoid duplicate scans or updates.
+
+Configure Render with the production values described above. Do not copy the development `.env.example` into hosted services. Keep `DEMO_ADMIN_PASSWORD` unset.
+
+### API service
+
+Create a **Web Service** with these settings:
+
+- Runtime: Docker
+- Root Directory: `backend`
+- Dockerfile Path: `./Dockerfile`
+- Health Check Path: `/health/ready`
+- Plan: Free, if suitable for your workload
+
+Set these environment variables on the API service:
+
+| Key | Value |
+| --- | --- |
+| `ENVIRONMENT` | `production` |
+| `DEBUG` | `false` |
+| `SECRET_KEY` | A unique random value of at least 32 characters |
+| `DATABASE_URL` | Your PostgreSQL connection URL using SQLAlchemy's `postgresql+psycopg://` driver |
+| `CORS_ORIGINS` | JSON array containing the exact frontend origin, for example `["https://surfacewatch-ui.onrender.com"]` |
+| `ALLOW_INTERNAL_TARGETS` | `false` |
+| `INLINE_SCAN_RUNNER` | `true` |
+
+The container runs Alembic migrations with bounded connection timeouts and retries before starting Uvicorn. Uvicorn binds to `0.0.0.0:$PORT`; Render supplies `PORT`. `/health/live` checks only that the process responds, while `/health/ready` also checks PostgreSQL and returns 503 if the database is unavailable. Set Render's health check to the readiness path.
+
+### Frontend service
+
+Create a second **Web Service** with:
+
+- Runtime: Docker
+- Root Directory: `frontend`
+- Dockerfile Path: `./Dockerfile`
+- Plan: Free, if suitable for your workload
+
+Set `NEXT_PUBLIC_API_URL` to the API's public URL plus `/api/v1`, such as `https://surfacewatch-api.onrender.com/api/v1`. This value is embedded at frontend build time, so save it before deploying and trigger a rebuild after changing it. The Docker build now fails early if it is missing, instead of producing a site whose browser calls `localhost`.
+
+Use the exact frontend origin in the API's `CORS_ORIGINS` value. Do not include a trailing slash in either URL. You do not need Redis for this setup; interactive scans run inline. Scheduled scans still require the existing scheduler and scan-worker processes. This two-web-service setup does not start them, and Render Free does not provide free background workers, so scheduled scans need separately operated worker processes.
+
+Use PostgreSQL for production. SQLite in a Render web service is stored on an ephemeral filesystem, so its data can disappear on restart, deploy, or spin-down. Render's current Free Postgres offering expires 30 days after creation; check the current Render plan details and arrange an appropriate database before relying on long-term data retention. Generated reports are also stored on the service filesystem and can disappear when the instance restarts.
+
+### Recovery checks
+
+After deploy, open `https://<api-service>.onrender.com/health/live` and `/health/ready`. Both should return HTTP 200 while the database is available. In Render logs, look for `HTTP request completed` with the status and duration, `Readiness check failed` for database outages, and migration retry or final failure messages during startup. A process exit after five migration attempts is deliberate: Render can restart the failed instance, while logs retain the actual migration error instead of leaving the service stuck in startup.
+
+## Render Deployment
+
+Deploy two Docker web services from this repository. The frontend and API can each be on Render Free, but each service may spin down independently after 15 minutes without inbound traffic. The first request after sleep can take about a minute; the browser retries safe API reads for temporary gateway errors. Writes are not retried automatically, to avoid duplicate scans or updates.
+
+### API service
+
+Create a **Web Service** with these settings:
+
+- Runtime: Docker
+- Root Directory: `backend`
+- Dockerfile Path: `./Dockerfile`
+- Health Check Path: `/health/ready`
+- Plan: Free, if suitable for your workload
+
+Set these environment variables on the API service:
+
+| Key | Value |
+| --- | --- |
+| `ENVIRONMENT` | `production` |
+| `DEBUG` | `false` |
+| `SECRET_KEY` | A unique random value of at least 32 characters |
+| `DATABASE_URL` | Your PostgreSQL connection URL using SQLAlchemy's `postgresql+psycopg://` driver |
+| `CORS_ORIGINS` | JSON array containing the exact frontend origin, for example `["https://surfacewatch-ui.onrender.com"]` |
+| `ALLOW_INTERNAL_TARGETS` | `false` |
+| `INLINE_SCAN_RUNNER` | `true` |
+
+The container runs Alembic migrations with bounded connection timeouts and retries before starting Uvicorn. Uvicorn binds to `0.0.0.0:$PORT`; Render supplies `PORT`. `/health/live` checks only that the process responds, while `/health/ready` also checks PostgreSQL and returns 503 if the database is unavailable. Set Render's health check to the readiness path.
+
+### Frontend service
+
+Create a second **Web Service** with:
+
+- Runtime: Docker
+- Root Directory: `frontend`
+- Dockerfile Path: `./Dockerfile`
+- Plan: Free, if suitable for your workload
+
+Set `NEXT_PUBLIC_API_URL` to the API's public URL plus `/api/v1`, such as `https://surfacewatch-api.onrender.com/api/v1`. This value is embedded at frontend build time, so save it before deploying and trigger a rebuild after changing it. The Docker build now fails early if it is missing, instead of producing a site whose browser calls `localhost`.
+
+Use the exact frontend origin in the API's `CORS_ORIGINS` value. Do not include a trailing slash in either URL. You do not need Redis for this setup; interactive scans run inline. Scheduled scans still require the existing scheduler and scan-worker processes. This two-web-service setup does not start them, and Render Free does not provide free background workers, so scheduled scans need separately operated worker processes.
+
+Use PostgreSQL for production. SQLite in a Render web service is stored on an ephemeral filesystem, so its data can disappear on restart, deploy, or spin-down. Render's current Free Postgres offering expires 30 days after creation; check the current Render plan details and arrange an appropriate database before relying on long-term data retention. Generated reports are also stored on the service filesystem and can disappear when the instance restarts.
+
+### Recovery checks
+
+After deploy, open `https://<api-service>.onrender.com/health/live` and `/health/ready`. Both should return HTTP 200 while the database is available. In Render logs, look for `HTTP request completed` with the status and duration, `Readiness check failed` for database outages, and migration retry or final failure messages during startup. A process exit after five migration attempts is deliberate: Render can restart the failed instance, while logs retain the actual migration error instead of leaving the service stuck in startup.
 
 ## Render Deployment
 

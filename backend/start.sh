@@ -22,5 +22,6 @@ done
 exec uvicorn app.main:app \
     --host 0.0.0.0 \
     --port "$PORT" \
+    --no-proxy-headers \
     --timeout-keep-alive 5 \
     --timeout-graceful-shutdown 25

@@ -6,8 +6,8 @@ import { login } from "@/lib/api";
 
 export function LoginForm() {
   const router = useRouter();
-  const [email, setEmail] = useState("demo@surfacewatch.dev");
-  const [password, setPassword] = useState("SurfaceWatchDemo123!");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 

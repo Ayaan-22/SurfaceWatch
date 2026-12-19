@@ -1,6 +1,6 @@
 import json
 import sys
-from datetime import timedelta
+from datetime import timedelta, timezone
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -116,7 +116,15 @@ def test_historical_repair_restores_truthful_coverage_failure_and_risk() -> None
         project = db.get(Project, project_id)
         assert scan is not None
         assert project is not None
-        assert project.last_scan_at == latest_time
+        # SQLite drops timezone information when reading DateTime values.
+        # Stored timestamps represent UTC, as they do in PostgreSQL.
+        assert project.last_scan_at is not None
+        actual_time = project.last_scan_at
+        if actual_time.tzinfo is None:
+            actual_time = actual_time.replace(tzinfo=timezone.utc)
+        if latest_time.tzinfo is None:
+            latest_time = latest_time.replace(tzinfo=timezone.utc)
+        assert actual_time.astimezone(timezone.utc) == latest_time.astimezone(timezone.utc)
 
         assert result.to_dict() == {
             "scans_examined": 1,
