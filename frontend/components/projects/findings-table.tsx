@@ -20,7 +20,7 @@ function StatTile({ label, value, detail, tone = "default" }: { label: string; v
           : "border-white/10 bg-surface-900";
 
   return (
-    <div className={`rounded-xl border p-4 ${toneClass}`}>
+    <div className={`rounded-xl border p-[var(--list-item-padding)] ${toneClass}`}>
       <p className="text-sm text-slate-400">{label}</p>
       <p className="mt-2 text-2xl font-semibold text-white">{value}</p>
       <p className="mt-1 text-xs text-slate-500">{detail}</p>
@@ -145,8 +145,8 @@ export function FindingsTable({ projectId }: { projectId?: string }) {
   }
 
   return (
-    <div className="space-y-5">
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+    <div className="space-y-[var(--workspace-gap)]">
+      <div className="grid gap-[var(--workspace-gap)] sm:grid-cols-2 xl:grid-cols-5">
         <StatTile label="Total findings" value={rows.length} detail="All findings in this project" />
         <StatTile label="Open" value={openFindings} detail="Still requiring action" tone={openFindings ? "warn" : "default"} />
         <StatTile label="Critical / high" value={criticalHighFindings} detail="Highest priority exposure" tone={criticalHighFindings ? "bad" : "default"} />

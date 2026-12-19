@@ -60,7 +60,7 @@ export function NotificationsClient() {
   if (loading && !notifications.length) return <PageLoader title="Loading notification inbox" detail="Checking recent notifications and unread messages." />;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-[var(--workspace-gap)]">
       <div className="grid gap-4 sm:grid-cols-3">
         <Card><p className="text-sm text-slate-400">Recent notifications</p><p className="mt-2 text-3xl font-semibold tabular-nums text-white">{notifications.length}</p></Card>
         <Card className="border-cyan-300/20"><p className="text-sm text-cyan-200">Unread</p><p className="mt-2 text-3xl font-semibold tabular-nums text-white">{unread}</p></Card>
@@ -79,7 +79,7 @@ export function NotificationsClient() {
           {rows.map((item) => {
             const { Icon, color, label } = notificationStyle(item.notification_type);
             return (
-              <article key={item.id} className={cn("flex flex-wrap items-start gap-3 px-4 py-5 transition-colors sm:flex-nowrap sm:px-5", !item.is_read && "bg-cyan-300/[0.035]")}>
+              <article key={item.id} className={cn("flex flex-wrap items-start gap-3 px-4 py-[var(--list-item-padding)] transition-colors sm:flex-nowrap sm:px-5", !item.is_read && "bg-cyan-300/[0.035]")}>
                 <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl ${color}`}><Icon size={20} /></span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2"><span className="text-xs font-medium text-slate-400">{label}</span>{!item.is_read && <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-200"><span className="h-1.5 w-1.5 rounded-full bg-cyan-300" />Unread</span>}</div>

@@ -5,7 +5,7 @@ import { Card } from "@/components/ui/card";
 export function StatCard({ label, value, delta, href, icon: Icon, tone = "default" }: { label: string; value: string; delta: string; href?: string; icon: LucideIcon; tone?: "default" | "warning" | "danger" }) {
   const iconTone = tone === "danger" ? "bg-red-500/12 text-red-200" : tone === "warning" ? "bg-amber-500/12 text-amber-200" : "bg-cyan-300/10 text-cyan-200";
   const content = (
-    <Card className={`h-full p-3.5 sm:p-5 ${href ? "interactive-panel group" : ""}`}>
+    <Card className={`h-full p-[var(--stat-padding)] sm:p-[var(--panel-padding)] ${href ? "interactive-panel group" : ""}`}>
       <div className="flex items-center justify-between gap-2">
         <span className={`grid h-10 w-10 place-items-center rounded-lg ${iconTone}`}><Icon size={20} /></span>
         {href && <ArrowUpRight size={17} className="text-slate-500 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-cyan-200" />}

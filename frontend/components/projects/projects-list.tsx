@@ -35,7 +35,7 @@ export function ProjectsList() {
 
   const filtered = projects.filter((item) => `${item.company_name} ${item.main_domain}`.toLowerCase().includes(query.trim().toLowerCase()) && (!riskFilter || item.risk_level === riskFilter));
   return (
-    <div className="space-y-5">
+    <div className="space-y-[var(--workspace-gap)]">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-slate-400">{filtered.length} of {projects.length} projects</p>
         <div className="flex w-full flex-wrap gap-2 sm:w-auto">
@@ -43,7 +43,7 @@ export function ProjectsList() {
           <select value={riskFilter} onChange={(event) => setRiskFilter(event.target.value)} aria-label="Filter projects by risk" className="h-10 rounded-lg border border-white/15 bg-surface-900 px-3 text-sm text-slate-300"><option value="">All risk levels</option>{Array.from(new Set(projects.map((item) => item.risk_level))).map((risk) => <option key={risk} value={risk}>{risk}</option>)}</select>
         </div>
       </div>
-      <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+      <div className="grid gap-[var(--workspace-gap)] md:grid-cols-2 xl:grid-cols-3">
         {filtered.map((item, index) => (
           <div key={item.id} className="reveal" style={{ animationDelay: `${Math.min(index, 5) * 55}ms` }}>
             <Link href={`/projects/${item.id}`} className="group block h-full rounded-xl">

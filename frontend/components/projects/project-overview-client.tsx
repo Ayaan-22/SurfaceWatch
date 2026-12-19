@@ -100,7 +100,7 @@ export function ProjectOverviewClient({ projectId }: { projectId: string }) {
   const scopeSettingsHref = `/projects/${project.id}/settings`;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-[var(--workspace-gap)]">
       <div className="flex flex-wrap items-start justify-between gap-5">
         <div>
           <div className="mb-3 inline-flex items-center gap-2 text-xs font-semibold text-cyan-200"><Globe2 size={16} /> Authorized project scope</div>
@@ -133,7 +133,7 @@ export function ProjectOverviewClient({ projectId }: { projectId: string }) {
         </div>
       </div>
       {error ? <p className="rounded-md border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-100">{error}</p> : null}
-      <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-[var(--workspace-gap)] sm:grid-cols-2 xl:grid-cols-4">
         <Card>
           <p className="flex items-center gap-2 text-sm text-slate-400"><Activity size={17} className="text-cyan-200" />Risk score</p>
           <p className="mt-3 text-3xl font-semibold tabular-nums text-white">{project.risk_score}<span className="ml-1 text-sm font-normal text-slate-400">/100</span></p>
@@ -182,7 +182,7 @@ export function ProjectOverviewClient({ projectId }: { projectId: string }) {
         </div>
         <div className="space-y-3">
           {scans.slice(0, 4).map((scan) => (
-            <div key={scan.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-surface-950 p-4">
+            <div key={scan.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-surface-950 p-[var(--list-item-padding)]">
               <div>
                 <p className="font-medium text-white">
                   <Link href={`/scans/${scan.id}`} className="break-all text-cyan-100 hover:text-cyan-200">

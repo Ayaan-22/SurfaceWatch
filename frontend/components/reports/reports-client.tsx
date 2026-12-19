@@ -88,7 +88,7 @@ export function ReportsClient({ projectId }: { projectId: string }) {
   if (initialLoading) return <Card><InlineLoader label="Loading reports and scan selection" /></Card>;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-[var(--workspace-gap)]">
       {error ? <p className="rounded-md border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-100">{error}</p> : null}
       <Card>
         <label className="text-sm font-medium text-slate-200" htmlFor="report-scan">Report scan</label>
@@ -108,7 +108,7 @@ export function ReportsClient({ projectId }: { projectId: string }) {
           <p className="mt-3 text-sm text-slate-400">Run a scan before generating reports.</p>
         )}
       </Card>
-      <div className="grid gap-5 md:grid-cols-2">
+      <div className="grid gap-[var(--workspace-gap)] md:grid-cols-2">
         <Card>
           <FileText className="mb-5 text-cyan-200" size={28} />
           <h2 className="text-lg font-semibold text-white">PDF executive report</h2>
@@ -130,7 +130,7 @@ export function ReportsClient({ projectId }: { projectId: string }) {
         <h2 className="mb-4 text-lg font-semibold text-white">Generated reports</h2>
         <div className="space-y-3">
           {reports.map((report) => (
-            <div key={report.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-surface-950 p-4">
+            <div key={report.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-surface-950 p-[var(--list-item-padding)]">
               <div>
                 <p className="font-medium text-white">{report.report_type.toUpperCase()} report</p>
                 <p className="text-sm text-slate-400">{reportScanLabel(report)}</p>

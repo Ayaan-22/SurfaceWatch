@@ -483,7 +483,7 @@ function CheckOutcomes({ checks }: { checks: Record<string, unknown> }) {
             <div key={stage.name} className="flex items-center justify-between gap-3 rounded border border-white/10 bg-surface-950 p-2.5">
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium text-slate-100">{humanizeDiagnosticValue(stage.name)}</p>
-                {counts ? <p className="mt-0.5 truncate text-[11px] text-slate-400">{counts}</p> : null}
+                {counts ? <p className="mt-0.5 truncate text-[length:calc(0.6875rem*var(--font-scale))] text-slate-400">{counts}</p> : null}
               </div>
               <Badge tone={statusTone(stage.status)}>{stage.status}</Badge>
             </div>
@@ -836,7 +836,7 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-[var(--workspace-gap)]">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <Link href={`/projects/${scan.project_id}/scans`} className="inline-flex items-center gap-1 text-sm font-medium text-cyan-200 hover:underline">Scan history / Detail</Link>
@@ -921,7 +921,7 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
         <p className="mt-4 text-xs text-slate-500">Candidate outcomes recorded: {candidateOutcomes}/{assetsDiscovered}{candidateOutcomePercent === null ? "" : ` (${formatCoveragePercent(candidateOutcomePercent)})`}.</p>
       </Card>
 
-      <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-[var(--workspace-gap)] sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard label="Candidate hostnames" value={assetsDiscovered} detail="collected" />
         <MetricCard label="Targets resolved" value={targetsResolved} detail={resolutionPercent === null ? "coverage unavailable" : `${formatCoveragePercent(resolutionPercent)} of candidates`} tone={targetsResolved ? "low" : "medium"} />
         <MetricCard label="Targets unresolved" value={targetsUnresolved} detail="not network-scanned" tone={targetsUnresolved ? "medium" : "low"} />
@@ -1106,21 +1106,21 @@ export function ScanDetailClient({ scanId }: { scanId: string }) {
                     </td>
                     <td className="max-w-56 py-4 pr-4 text-xs leading-5">
                       {result.ip_addresses.join(", ") || discoveryOnlyAddresses(result).join(", ") || "—"}
-                      {!result.ip_addresses.length && discoveryOnlyAddresses(result).length ? <p className="mt-1 text-[11px] text-amber-200">Discovery-time answer; absent during assessment</p> : null}
+                      {!result.ip_addresses.length && discoveryOnlyAddresses(result).length ? <p className="mt-1 text-[length:calc(0.6875rem*var(--font-scale))] text-amber-200">Discovery-time answer; absent during assessment</p> : null}
                     </td>
                     <td className="py-4 pr-4"><Badge tone={resolved ? "low" : "medium"}>{resolved ? "resolved" : discoveryOnlyAddresses(result).length ? "changed" : "unresolved"}</Badge></td>
                     <td className="py-4 pr-4"><Badge tone={statusTone(result.scan_status)}>{assessmentLabel(result)}</Badge></td>
                     <td className="py-4 pr-4">
                       <span className="font-medium text-slate-100">{stageSummary.completed}/{stageSummary.total}</span>
-                      <p className="mt-1 max-w-44 text-[11px] leading-4 text-slate-400">{checkStageInlineSummary(stageSummary)}</p>
+                      <p className="mt-1 max-w-44 text-[length:calc(0.6875rem*var(--font-scale))] leading-4 text-slate-400">{checkStageInlineSummary(stageSummary)}</p>
                     </td>
                     <td className="py-4 pr-4">{observations}</td>
                     <td className="py-4 pr-4">{result.finding_observations.length}</td>
                     <td className="py-4 pr-4">
                       <span className={result.errors.length ? `font-semibold ${diagnosticCountTone(diagnosticSummary)}` : "text-slate-400"}>{diagnosticGroups.length}</span>
-                      {diagnosticEvents ? <p className="mt-1 whitespace-nowrap text-[11px] text-slate-400">{diagnosticEvents} event{diagnosticEvents === 1 ? "" : "s"}</p> : null}
-                      {diagnosticSummary.error ? <p className="mt-1 whitespace-nowrap text-[11px] text-red-200">{diagnosticSummary.error} error severity</p> : null}
-                      {!diagnosticSummary.error && diagnosticSummary.warning ? <p className="mt-1 whitespace-nowrap text-[11px] text-amber-200">{diagnosticSummary.warning} warning</p> : null}
+                      {diagnosticEvents ? <p className="mt-1 whitespace-nowrap text-[length:calc(0.6875rem*var(--font-scale))] text-slate-400">{diagnosticEvents} event{diagnosticEvents === 1 ? "" : "s"}</p> : null}
+                      {diagnosticSummary.error ? <p className="mt-1 whitespace-nowrap text-[length:calc(0.6875rem*var(--font-scale))] text-red-200">{diagnosticSummary.error} error severity</p> : null}
+                      {!diagnosticSummary.error && diagnosticSummary.warning ? <p className="mt-1 whitespace-nowrap text-[length:calc(0.6875rem*var(--font-scale))] text-amber-200">{diagnosticSummary.warning} warning</p> : null}
                     </td>
                     <td className="py-4 pr-4"><Badge tone={result.risk_level}>{result.risk_level}</Badge></td>
                   </tr>

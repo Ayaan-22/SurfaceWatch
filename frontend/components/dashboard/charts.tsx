@@ -34,7 +34,7 @@ export function RiskTrendChart({ data }: { data: RiskTrendPoint[] }) {
           <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 5" vertical={false} />
           <XAxis dataKey="date" stroke="var(--chart-text)" fontSize={11} tickMargin={12} tickLine={false} axisLine={false} />
           <YAxis stroke="var(--chart-text)" fontSize={11} tickLine={false} axisLine={false} domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} />
-          <Tooltip cursor={{ stroke: "rgb(var(--cyan-300) / .4)" }} contentStyle={{ background: "rgb(var(--surface-900))", color: "rgb(var(--foreground))", border: "1px solid var(--chart-grid)", borderRadius: 10, fontSize: 12 }} itemStyle={{ color: "rgb(var(--cyan-200))" }} />
+          <Tooltip cursor={{ stroke: "rgb(var(--cyan-300) / .4)" }} contentStyle={{ background: "rgb(var(--surface-900))", color: "rgb(var(--foreground))", border: "1px solid var(--chart-grid)", borderRadius: 10, fontSize: "calc(0.75rem * var(--font-scale))" }} itemStyle={{ color: "rgb(var(--cyan-200))" }} />
           <Area name="Risk score" type="monotone" dataKey="score" stroke="rgb(var(--cyan-300))" fill="url(#riskFill)" strokeWidth={2.5} dot={chartData.length === 1} isAnimationActive={false} />
         </AreaChart>
       </ResponsiveContainer>

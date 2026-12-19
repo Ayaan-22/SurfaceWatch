@@ -1,6 +1,9 @@
 import type { Metadata } from "next";
 import { ApiConnectionStatus } from "@/components/system/api-connection-status";
+import { ThemeProvider } from "@/components/system/theme-control";
 import { ToastViewport } from "@/components/ui/toast";
+import { appearanceInitScript } from "@/lib/appearance";
+import { DEFAULT_THEME, themeInitScript } from "@/lib/theme";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -8,16 +11,16 @@ export const metadata: Metadata = {
   description: "Safe attack surface monitoring for authorized public assets."
 };
 
-const themeScript = `try { var t = localStorage.getItem("surfacewatch_theme"); document.documentElement.dataset.theme = t === "light" || (t === "system" && !matchMedia("(prefers-color-scheme: dark)").matches) ? "light" : "dark"; } catch {}`;
-
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning>
-      <head><script dangerouslySetInnerHTML={{ __html: themeScript }} /></head>
+    <html lang="en" data-theme={DEFAULT_THEME} suppressHydrationWarning>
+      <head><script dangerouslySetInnerHTML={{ __html: `${themeInitScript}\n${appearanceInitScript}` }} /></head>
       <body>
-        <ApiConnectionStatus />
-        {children}
-        <ToastViewport />
+        <ThemeProvider>
+          <ApiConnectionStatus />
+          {children}
+          <ToastViewport />
+        </ThemeProvider>
       </body>
     </html>
   );
