@@ -9,6 +9,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "SurfaceWatch",
   description: "Safe attack surface monitoring for authorized public assets.",
+  icons: { icon: [{ url: "/favicon.png", type: "image/png", sizes: "96x96" }] },
   verification: {
     google: "w3PLqfI3bb8034M8-5lJpxxHNua52GjhLcb5C7VgeL8"
   }
