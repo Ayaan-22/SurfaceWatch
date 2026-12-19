@@ -56,8 +56,7 @@ const structuredData = {
       jobTitle: "Cyber Security student",
       description: "Cyber Security student focused on offensive security, penetration testing, and malware analysis.",
       sameAs: [
-        "https://github.com/Ayaan-22",
-        "https://linkedin.com/in/ayaan-irfan-819416227"
+        "https://github.com/Ayaan-22"
       ]
     },
     {
