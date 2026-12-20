@@ -1,10 +1,12 @@
 import type { MetadataRoute } from "next";
-
-const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://surface-watch-gamma.vercel.app").replace(/\/+$/, "");
+import { getSiteUrl } from "@/lib/site";
 
 export default function sitemap(): MetadataRoute.Sitemap {
+  const siteUrl = getSiteUrl();
+  const lastModified = new Date();
+
   return [
-    { url: `${siteUrl}/`, changeFrequency: "monthly", priority: 1 },
-    { url: `${siteUrl}/ethical-use`, changeFrequency: "yearly", priority: 0.3 }
+    { url: `${siteUrl}/`, lastModified, changeFrequency: "monthly", priority: 1 },
+    { url: `${siteUrl}/ethical-use`, lastModified, changeFrequency: "yearly", priority: 0.3 }
   ];
 }

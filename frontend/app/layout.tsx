@@ -3,74 +3,61 @@ import { ApiConnectionStatus } from "@/components/system/api-connection-status";
 import { ThemeProvider } from "@/components/system/theme-control";
 import { ToastViewport } from "@/components/ui/toast";
 import { appearanceInitScript } from "@/lib/appearance";
+import {
+  SITE_DESCRIPTION,
+  SITE_NAME,
+  SITE_TITLE,
+  SOCIAL_CARD_PATH,
+  buildStructuredData,
+  getGoogleSiteVerification,
+  getSiteRoot,
+  getSiteUrl
+} from "@/lib/site";
 import { DEFAULT_THEME, themeInitScript } from "@/lib/theme";
 import "./globals.css";
 
-const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://surface-watch-gamma.vercel.app").replace(/\/+$/, "");
-const siteRoot = `${siteUrl}/`;
-const siteDescription = "SurfaceWatch monitors authorized public domains, finds exposed services and security gaps, and turns scan evidence into clear remediation priorities.";
+const siteUrl = getSiteUrl();
+const siteRoot = getSiteRoot();
+const googleVerification = getGoogleSiteVerification();
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
+  applicationName: SITE_NAME,
   title: {
-    default: "SurfaceWatch | External Attack Surface Monitoring",
-    template: "%s | SurfaceWatch"
+    default: SITE_TITLE,
+    template: `%s | ${SITE_NAME}`
   },
-  description: siteDescription,
+  description: SITE_DESCRIPTION,
+  keywords: [
+    "external attack surface monitoring",
+    "attack surface management",
+    "domain security monitoring",
+    "subdomain discovery",
+    "SSL certificate monitoring",
+    "SurfaceWatch"
+  ],
+  authors: [{ name: "Ayaan Irfan", url: "https://github.com/Ayaan-22" }],
   openGraph: {
     type: "website",
+    locale: "en_US",
     url: siteRoot,
-    siteName: "SurfaceWatch",
-    title: "SurfaceWatch | External Attack Surface Monitoring",
-    description: siteDescription,
-    images: [{ url: "/social-card.png", width: 1200, height: 630, alt: "SurfaceWatch external attack surface monitoring" }]
+    siteName: SITE_NAME,
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+    images: [{ url: SOCIAL_CARD_PATH, width: 1200, height: 630, alt: "SurfaceWatch external attack surface monitoring" }]
   },
   twitter: {
     card: "summary_large_image",
-    title: "SurfaceWatch | External Attack Surface Monitoring",
-    description: siteDescription,
-    images: ["/social-card.png"]
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+    images: [SOCIAL_CARD_PATH]
   },
   robots: { index: true, follow: true },
   icons: { icon: [{ url: "/favicon.png", type: "image/png", sizes: "96x96" }] },
-  verification: {
-    google: "w3PLqfI3bb8034M8-5lJpxxHNua52GjhLcb5C7VgeL8"
-  }
+  ...(googleVerification ? { verification: { google: googleVerification } } : {})
 };
 
-const structuredData = {
-  "@context": "https://schema.org",
-  "@graph": [
-    {
-      "@type": "WebSite",
-      "@id": `${siteUrl}/#website`,
-      url: siteRoot,
-      name: "SurfaceWatch",
-      description: siteDescription,
-      publisher: { "@id": `${siteUrl}/#owner` }
-    },
-    {
-      "@type": "Person",
-      "@id": `${siteUrl}/#owner`,
-      name: "Ayaan Irfan",
-      jobTitle: "Cyber Security student",
-      description: "Cyber Security student focused on offensive security, penetration testing, and malware analysis.",
-      sameAs: [
-        "https://github.com/Ayaan-22"
-      ]
-    },
-    {
-      "@type": "SoftwareApplication",
-      "@id": `${siteUrl}/#software`,
-      name: "SurfaceWatch",
-      applicationCategory: "SecurityApplication",
-      operatingSystem: "Web browser",
-      description: siteDescription,
-      url: siteRoot,
-      creator: { "@id": `${siteUrl}/#owner` }
-    }
-  ]
-};
+const structuredData = buildStructuredData();
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

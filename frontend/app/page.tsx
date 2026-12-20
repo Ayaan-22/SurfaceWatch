@@ -5,10 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ThemeControl } from "@/components/system/theme-control";
 
-const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://surface-watch-gamma.vercel.app").replace(/\/+$/, "");
-
 export const metadata: Metadata = {
-  alternates: { canonical: `${siteUrl}/` }
+  alternates: { canonical: "/" }
 };
 
 const features = [
