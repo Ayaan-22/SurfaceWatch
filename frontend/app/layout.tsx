@@ -1,3 +1,4 @@
+import { Analytics } from "@vercel/analytics/next";
 import type { Metadata } from "next";
 import { ApiConnectionStatus } from "@/components/system/api-connection-status";
 import { ThemeProvider } from "@/components/system/theme-control";
@@ -72,6 +73,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           {children}
           <ToastViewport />
         </ThemeProvider>
+        <Analytics />
       </body>
     </html>
   );
