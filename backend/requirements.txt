@@ -1,5 +1,5 @@
 alembic==1.20.1
-bcrypt==4.3.0  # Passlib 1.7.4 backend checks are incompatible with bcrypt 5.x.
+bcrypt==5.1.0  # Passlib 1.7.4 backend checks are incompatible with bcrypt 5.x.
 cryptography==50.0.0
 dnspython==2.9.2
 email-validator==2.4.0
